@@ -56,6 +56,7 @@ const PROVIDERS = [
   { value: "anthropic", label: "Anthropic (Claude)", defaultUrl: "https://api.anthropic.com" },
   { value: "deepseek", label: "DeepSeek", defaultUrl: "https://api.deepseek.com" },
   { value: "openai", label: "OpenAI", defaultUrl: "https://api.openai.com/v1" },
+  { value: "gemini", label: "Google (Gemini)", defaultUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
   { value: "custom", label: "Custom (OpenAI Compatible)", defaultUrl: "" },
 ];
 
@@ -246,6 +247,25 @@ export default function AIModelsPage() {
           toast.error(`Test failed: ${data.error.message}`);
         } else {
           toast.success(`✅ ${model.name}: ${data.content[0].text.slice(0, 100)}`);
+        }
+      } else if (model.provider === "gemini") {
+        // Gemini's OpenAI-compatible endpoint blocks browser-origin requests,
+        // so route through a server-side proxy.
+        const res = await fetch("/api/ai-models/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            base_url: model.base_url,
+            api_key: model.api_key,
+            model_id: model.model_id,
+            message: testMessage,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          toast.error(`Test failed: ${data.error || "Unknown error"}`);
+        } else {
+          toast.success(`✅ ${model.name}: ${data.reply.slice(0, 100)}`);
         }
       } else {
         // OpenAI-compatible (DeepSeek, OpenAI, custom)
@@ -502,7 +522,7 @@ export default function AIModelsPage() {
                   value={editing.base_url || ""}
                   onChange={(e) => handleChange("base_url", e.target.value)}
                 />
-                <p className="text-xs text-[#9ca3af]">Anthropic 用預設即可，DeepSeek/Custom 需填入</p>
+                <p className="text-xs text-[#9ca3af]">Anthropic 用預設即可，DeepSeek/Gemini/Custom 需填入</p>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">

@@ -7,7 +7,7 @@
 CREATE TABLE ai_models (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   name TEXT NOT NULL,                    -- 顯示名稱，如 "DeepSeek Chat", "Claude Sonnet"
-  provider TEXT NOT NULL CHECK (provider IN ('anthropic', 'deepseek', 'openai', 'custom')),
+  provider TEXT NOT NULL CHECK (provider IN ('anthropic', 'deepseek', 'openai', 'gemini', 'custom')),
   model_id TEXT NOT NULL,                -- API model ID，如 "deepseek-chat", "claude-sonnet-4-6-20250514"
   api_key TEXT NOT NULL,                 -- 該模型的 API Key
   base_url TEXT,                         -- 自訂 base URL（DeepSeek: https://api.deepseek.com）
