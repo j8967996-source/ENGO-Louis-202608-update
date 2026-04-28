@@ -23,15 +23,23 @@ export async function POST(req: NextRequest) {
       }),
     });
 
-    const data = await res.json();
-    if (!res.ok || data.error) {
+    const rawText = await res.text();
+    let data: any = null;
+    try { data = JSON.parse(rawText); } catch {}
+
+    if (!res.ok || data?.error) {
+      const errMsg =
+        data?.error?.message ||
+        (data?.error && JSON.stringify(data.error)) ||
+        rawText ||
+        `HTTP ${res.status}`;
       return NextResponse.json(
-        { error: data.error?.message || JSON.stringify(data.error) || `HTTP ${res.status}` },
+        { error: `HTTP ${res.status}: ${errMsg}` },
         { status: 200 }
       );
     }
 
-    return NextResponse.json({ reply: data.choices?.[0]?.message?.content || "" });
+    return NextResponse.json({ reply: data?.choices?.[0]?.message?.content || "" });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 200 });
   }
