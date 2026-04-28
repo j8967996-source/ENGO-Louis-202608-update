@@ -36,17 +36,20 @@ export async function subscribeCloudbeds(webhookUrl: string) {
   for (const pid of propertyIds) {
     for (const event of CLOUDBEDS_EVENTS) {
       try {
-        const res = await fetch(`${baseUrl}/postWebhook?propertyID=${pid}`, {
+        // Cloudbeds API v1.2 expects form-urlencoded, not JSON
+        const form = new URLSearchParams({
+          propertyID: pid,
+          endpointUrl: webhookUrl,
+          object: event.object,
+          action: event.action,
+        });
+        const res = await fetch(`${baseUrl}/postWebhook`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
           },
-          body: JSON.stringify({
-            endpointUrl: webhookUrl,
-            object: event.object,
-            action: event.action,
-          }),
+          body: form.toString(),
         });
 
         const data = await res.json();
