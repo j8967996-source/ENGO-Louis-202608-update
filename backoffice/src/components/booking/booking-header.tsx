@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/select";
 import { toast } from "sonner";
 import type { BookingData } from "@/app/(app)/bookings/[id]/page";
+import { useUnsavedWarning } from "@/hooks/use-unsaved-warning";
+import { checkGuideConflicts, formatConflicts } from "@/lib/guide-conflicts";
 
 interface Props {
   booking: BookingData | null;
@@ -44,6 +46,8 @@ interface Guide {
 export function BookingHeader({ booking, isNew, onSaved }: Props) {
   const supabase = createClient();
   const [saving, setSaving] = useState(false);
+  // setSaving 是 async, 真的要擋雙擊要用 ref 同步檢查
+  const savingRef = useRef(false);
   const [tourTypes, setTourTypes] = useState<TourType[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [guides, setGuides] = useState<Guide[]>([]);
@@ -138,12 +142,99 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
     });
   }
 
+  // 訂單已取消就不應該再被編輯, 整個表單變唯讀, Save 按鈕也藏起來
+  const isCancelled = booking?.status === "cancelled";
+
+  // 比對當前表單跟初始值, 有改就 dirty (用 JSON.stringify 偷懶但夠用)
+  const initialSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        form: {
+          start_date: booking?.start_date || "",
+          end_date: booking?.end_date || "",
+          representative_name: booking?.representative_name || "",
+          representative_contact: booking?.representative_contact || "",
+          erp_number: (booking as any)?.erp_number || "",
+          special_notes: booking?.special_notes || "",
+          group_id: booking?.group_id || "",
+          tour_type_id: booking?.tour_type_id || "",
+          is_custom: (booking as any)?.is_custom || false,
+          custom_type: (booking as any)?.custom_type || "private",
+        },
+        guides: booking?.booking_guides?.filter((g) => g.role === "guide").map((g) => g.guide_id).sort() || [],
+        helpers: booking?.booking_guides?.filter((g) => g.role === "helper").map((g) => g.guide_id).sort() || [],
+      }),
+    [booking]
+  );
+  const currentSnapshot = JSON.stringify({
+    form,
+    guides: [...selectedGuides].sort(),
+    helpers: [...selectedHelpers].sort(),
+  });
+  const dirty = !saving && initialSnapshot !== currentSnapshot;
+  useUnsavedWarning(dirty);
+
   async function handleSave() {
+    if (savingRef.current) return; // 同步擋雙擊
     if (!form.start_date || !form.end_date || !form.representative_name || !form.tour_type_id) {
       toast.error("Please fill in all required fields");
       return;
     }
+    if (form.end_date < form.start_date) {
+      toast.error("結束日期不能早於起始日期");
+      return;
+    }
+
+    // 導遊衝突檢查 (排除自己 + 自己所屬團, 不然會跟自己撞)
+    const allGuideIds = [...selectedGuides, ...selectedHelpers];
+    if (allGuideIds.length > 0) {
+      const conflicts = await checkGuideConflicts(
+        supabase,
+        allGuideIds,
+        form.start_date,
+        form.end_date,
+        booking?.id,
+        form.group_id || undefined
+      );
+      if (conflicts.length > 0) {
+        const ok = window.confirm(
+          `以下導遊在這段時間有衝突, 還是要存嗎?\n\n${formatConflicts(conflicts)}`
+        );
+        if (!ok) return;
+      }
+    }
+
+    // 重複預訂偵測: 同 contact 在重疊日期有別的有效訂單?
+    if (form.representative_contact) {
+      let q = supabase
+        .from("bookings")
+        .select("booking_number, start_date, end_date, status")
+        .eq("representative_contact", form.representative_contact)
+        .neq("status", "cancelled")
+        .lte("start_date", form.end_date)
+        .gte("end_date", form.start_date);
+      if (booking?.id) q = q.neq("id", booking.id);
+      const { data: dups } = await q;
+      if (dups && dups.length > 0) {
+        const list = dups
+          .map((b: any) => `  • ${b.booking_number} (${b.start_date} ~ ${b.end_date})`)
+          .join("\n");
+        const ok = window.confirm(
+          `這個聯絡方式 (${form.representative_contact}) 在這段時間已有訂單:\n\n${list}\n\n還是要存嗎?`
+        );
+        if (!ok) return;
+      }
+    }
+
+    savingRef.current = true;
     setSaving(true);
+
+    // 抓當前使用者, 順手寫進 updated_by 跟 updated_by_name (audit 用)
+    const { data: { user: currentUser } } = await supabase.auth.getUser();
+    const currentUserName =
+      currentUser?.user_metadata?.username ||
+      currentUser?.email?.split("@")[0] ||
+      "Unknown";
 
     const payload = {
       start_date: form.start_date,
@@ -155,6 +246,8 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
       group_id: form.group_id || null,
       tour_type_id: form.tour_type_id,
       is_custom: form.is_custom,
+      updated_by: currentUser?.id ?? null,
+      updated_by_name: currentUserName,
     };
 
     let bookingId = booking?.id;
@@ -183,10 +276,31 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
         .single();
       if (error) {
         toast.error(error.message);
+        savingRef.current = false;
         setSaving(false);
         return;
       }
       bookingId = data.id;
+
+      // 廣播「新訂單」通知給所有後台使用者 (走 server-side API, 因為要列 auth.users)
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        const displayName =
+          user?.user_metadata?.username || user?.email?.split("@")[0] || "Staff";
+        await fetch("/api/notifications/broadcast", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "booking_created",
+            title: "新訂單",
+            message: `${displayName} 新增了訂單 ${booking_number}`,
+            booking_id: bookingId,
+            metadata: { created_by: user?.id ?? null, created_by_name: displayName },
+          }),
+        });
+      } catch {
+        // 通知寫入失敗不影響訂單儲存
+      }
     } else {
       const { error } = await supabase
         .from("bookings")
@@ -194,6 +308,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
         .eq("id", bookingId);
       if (error) {
         toast.error(error.message);
+        savingRef.current = false;
         setSaving(false);
         return;
       }
@@ -220,13 +335,14 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
     const { data: full } = await supabase
       .from("bookings")
       .select(
-        "*, tour_types(id, code, name), groups(id, group_number), booking_guides(id, guide_id, role, guides(id, name, calendar_color))"
+        "*, tour_types(id, code, name), groups(id, group_number, start_date, end_date), booking_guides(id, guide_id, role, guides(id, name, calendar_color))"
       )
       .eq("id", bookingId!)
       .single();
 
     toast.success(isNew ? "Booking created" : "Booking updated");
     onSaved(full as unknown as BookingData);
+    savingRef.current = false;
     setSaving(false);
   }
 
@@ -235,7 +351,12 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
 
   return (
     <div className="rounded-xl border border-[#e5e7eb] bg-white p-4 md:p-5 shadow-sm shadow-black/[0.03]">
-      <div className="space-y-4">
+      {isCancelled && (
+        <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">
+          此訂單已取消, 編輯已鎖定。如需修改請先 revert to open。
+        </div>
+      )}
+      <div className={`space-y-4 ${isCancelled ? "pointer-events-none opacity-60" : ""}`}>
         {/* Row 1: Dates + Tour Type + Rep + Contact */}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-[176px_176px_210px_1fr_1fr]">
           <div className="space-y-1.5">
@@ -375,15 +496,17 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
           <Textarea value={form.special_notes} onChange={(e) => setField("special_notes", e.target.value)} rows={2} />
         </div>
       </div>
-      <div className="mt-4 flex justify-end">
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          className="rounded-lg bg-[#74a2b4] px-5 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#628d9e] disabled:opacity-50"
-        >
-          {saving ? "Saving..." : isNew ? "Create Booking" : "Save Changes"}
-        </button>
-      </div>
+      {!isCancelled && (
+        <div className="mt-4 flex justify-end">
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="rounded-lg bg-[#74a2b4] px-5 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#628d9e] disabled:opacity-50"
+          >
+            {saving ? "Saving..." : isNew ? "Create Booking" : "Save Changes"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

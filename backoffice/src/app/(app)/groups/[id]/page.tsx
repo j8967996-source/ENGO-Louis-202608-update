@@ -1,9 +1,12 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { useUnsavedWarning } from "@/hooks/use-unsaved-warning";
+import { checkGuideConflicts, formatConflicts } from "@/lib/guide-conflicts";
 import { Trash2, Users, CalendarDays, BedDouble } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { formatDateTime } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
@@ -29,6 +32,8 @@ interface GroupData {
   notes: string | null;
   tour_types: { id: string; code: string; name: string } | null;
   group_guides: { id: string; guide_id: string; role: string; guides: { id: string; name: string; calendar_color: string } }[];
+  updated_at?: string | null;
+  updated_by_name?: string | null;
 }
 
 interface GuestRow {
@@ -55,6 +60,8 @@ interface BookingSummary {
   start_date: string;
   end_date: string;
   is_custom: boolean;
+  custom_type: string | null;
+  status: string;
   guest_count: number;
   balance: number;
   revenue: number;
@@ -158,35 +165,87 @@ export default function GroupDetailPage() {
   async function fetchBookings(groupId: string) {
     const { data: bks } = await supabase
       .from("bookings")
-      .select("id, booking_number, representative_name, representative_contact, special_notes, start_date, end_date, is_custom")
+      .select("id, booking_number, representative_name, representative_contact, special_notes, start_date, end_date, is_custom, custom_type, status")
       .eq("group_id", groupId)
       .order("start_date");
 
-    if (!bks) { setBookings([]); return; }
+    if (!bks || bks.length === 0) { setBookings([]); return; }
 
-    const summaries: BookingSummary[] = [];
-    for (const b of bks) {
-      const [guestRes, flightRes, folioRes, hotelRes] = await Promise.all([
-        supabase.from("guests").select("id, name_en, name_zh, age, birthday, gender").eq("booking_id", b.id).eq("is_cancelled", false).order("name_en"),
-        supabase.from("flights").select("type, flight_date, flight_time, departure_airport, arrival_airport").eq("booking_id", b.id).order("flight_date"),
-        supabase.from("folio_lines").select("type, amount, status").eq("booking_id", b.id).eq("status", "posted"),
-        supabase.from("hotel_reservations").select("id, cloudbed_reservation_id, reservation_data").eq("booking_id", b.id),
-      ]);
-      const revenue = (folioRes.data || []).filter((f: any) => f.type === "revenue").reduce((s: number, f: any) => s + Number(f.amount), 0);
-      const payment = (folioRes.data || []).filter((f: any) => f.type === "payment" || f.type === "refund").reduce((s: number, f: any) => s + Number(f.amount), 0);
-      summaries.push({
+    // 一次撈完所有 booking 的 guests / flights / folio / hotels (避免 N+1)
+    const ids = bks.map((b) => b.id);
+    const [guestRes, flightRes, folioRes, hotelRes] = await Promise.all([
+      supabase.from("guests").select("id, booking_id, name_en, name_zh, age, birthday, gender").in("booking_id", ids).eq("is_cancelled", false).order("name_en"),
+      supabase.from("flights").select("booking_id, type, flight_date, flight_time, departure_airport, arrival_airport").in("booking_id", ids).order("flight_date"),
+      supabase.from("folio_lines").select("booking_id, type, amount, status").in("booking_id", ids).eq("status", "posted"),
+      supabase.from("hotel_reservations").select("id, booking_id, cloudbed_reservation_id, reservation_data").in("booking_id", ids),
+    ]);
+
+    // Client 端把資料 group by booking_id
+    const guestsByBk = new Map<string, GuestRow[]>();
+    for (const g of (guestRes.data as any[]) || []) {
+      const arr = guestsByBk.get(g.booking_id) || [];
+      arr.push(g);
+      guestsByBk.set(g.booking_id, arr);
+    }
+    const flightsByBk = new Map<string, any[]>();
+    for (const f of (flightRes.data as any[]) || []) {
+      const arr = flightsByBk.get(f.booking_id) || [];
+      arr.push(f);
+      flightsByBk.set(f.booking_id, arr);
+    }
+    const folioByBk = new Map<string, any[]>();
+    for (const f of (folioRes.data as any[]) || []) {
+      const arr = folioByBk.get(f.booking_id) || [];
+      arr.push(f);
+      folioByBk.set(f.booking_id, arr);
+    }
+    const hotelByBk = new Map<string, HotelReservation[]>();
+    for (const h of (hotelRes.data as any[]) || []) {
+      const arr = hotelByBk.get(h.booking_id) || [];
+      arr.push(h);
+      hotelByBk.set(h.booking_id, arr);
+    }
+
+    const summaries: BookingSummary[] = bks.map((b) => {
+      const folio = folioByBk.get(b.id) || [];
+      const revenue = folio.filter((f) => f.type === "revenue").reduce((s, f) => s + Number(f.amount), 0);
+      const payment = folio.filter((f) => f.type === "payment" || f.type === "refund").reduce((s, f) => s + Number(f.amount), 0);
+      const guests = guestsByBk.get(b.id) || [];
+      return {
         ...b,
-        guest_count: guestRes.data?.length || 0,
+        guest_count: guests.length,
         balance: revenue - payment,
         revenue,
         payment,
-        flights: (flightRes.data as any[]) || [],
-        guests: (guestRes.data as GuestRow[]) || [],
-        hotelReservations: (hotelRes.data as HotelReservation[]) || [],
-      });
-    }
+        flights: flightsByBk.get(b.id) || [],
+        guests,
+        hotelReservations: hotelByBk.get(b.id) || [],
+      };
+    });
     setBookings(summaries);
   }
+
+  // Dirty 偵測 (給 useUnsavedWarning 用)
+  const initialSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        form: {
+          start_date: group?.start_date || "",
+          end_date: group?.end_date || "",
+          tour_type_id: group?.tour_type_id || "",
+          notes: group?.notes || "",
+        },
+        guides: group?.group_guides?.filter((g) => g.role === "guide").map((g) => g.guide_id).sort() || [],
+        helpers: group?.group_guides?.filter((g) => g.role === "helper").map((g) => g.guide_id).sort() || [],
+      }),
+    [group]
+  );
+  const currentSnapshot = JSON.stringify({
+    form,
+    guides: [...selectedGuides].sort(),
+    helpers: [...selectedHelpers].sort(),
+  });
+  useUnsavedWarning(!saving && initialSnapshot !== currentSnapshot);
 
   async function handleSave() {
     if (!form.start_date || !form.end_date || !form.tour_type_id) {
@@ -195,8 +254,43 @@ export default function GroupDetailPage() {
     if (form.end_date < form.start_date) {
       toast.error("End date cannot be before start date"); return;
     }
+
+    // 導遊衝突檢查 (排除自己這團 + 團底下的 booking)
+    const allGuideIds = [...selectedGuides, ...selectedHelpers];
+    if (allGuideIds.length > 0) {
+      const conflicts = await checkGuideConflicts(
+        supabase,
+        allGuideIds,
+        form.start_date,
+        form.end_date,
+        undefined,
+        group?.id
+      );
+      if (conflicts.length > 0) {
+        const ok = window.confirm(
+          `以下導遊在這段時間有衝突, 還是要存嗎?\n\n${formatConflicts(conflicts)}`
+        );
+        if (!ok) return;
+      }
+    }
+
     setSaving(true);
-    const payload = { start_date: form.start_date, end_date: form.end_date, tour_type_id: form.tour_type_id, notes: form.notes || null };
+
+    // 抓當前使用者寫進 audit 欄位
+    const { data: { user: currentUser } } = await supabase.auth.getUser();
+    const currentUserName =
+      currentUser?.user_metadata?.username ||
+      currentUser?.email?.split("@")[0] ||
+      "Unknown";
+
+    const payload = {
+      start_date: form.start_date,
+      end_date: form.end_date,
+      tour_type_id: form.tour_type_id,
+      notes: form.notes || null,
+      updated_by: currentUser?.id ?? null,
+      updated_by_name: currentUserName,
+    };
     let groupId = group?.id;
 
     if (isNew) {
@@ -221,7 +315,7 @@ export default function GroupDetailPage() {
     if (rows.length > 0) await supabase.from("group_guides").insert(rows);
 
     toast.success(isNew ? "Group created" : "Group updated");
-    if (isNew) window.location.href = `/groups/${groupId}`;
+    if (isNew) router.push(`/groups/${groupId}`);
     else fetchGroup();
     setSaving(false);
   }
@@ -249,7 +343,15 @@ export default function GroupDetailPage() {
         <div className="flex items-center gap-3">
           <a href="/groups" className="text-sm text-[#6b7280] hover:text-[#111827]">&larr; Groups</a>
           <span className="text-[#e5e7eb]">/</span>
-          <h1 className="text-lg font-semibold text-[#111827]">{isNew ? "New Group" : group?.group_number}</h1>
+          <div className="flex flex-col">
+            <h1 className="text-lg font-semibold text-[#111827]">{isNew ? "New Group" : group?.group_number}</h1>
+            {!isNew && group?.updated_at && (
+              <span className="text-[10px] text-[#9ca3af]" title={formatDateTime(group.updated_at)}>
+                Last updated {formatDateTime(group.updated_at)}
+                {group.updated_by_name ? ` by ${group.updated_by_name}` : ""}
+              </span>
+            )}
+          </div>
         </div>
         {!isNew && group && (
           <Button variant="ghost" size="sm" className="text-red-400 hover:text-red-600 hover:bg-red-50" onClick={() => setDeleteOpen(true)}>
@@ -261,7 +363,14 @@ export default function GroupDetailPage() {
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent className="max-w-sm">
           <DialogHeader><DialogTitle>Delete {group?.group_number}?</DialogTitle></DialogHeader>
-          <p className="text-sm text-muted-foreground">This action cannot be undone.</p>
+          <div className="space-y-2 text-sm text-muted-foreground">
+            <p>This action cannot be undone.</p>
+            {bookings.length > 0 && (
+              <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-700">
+                ⚠ 此團底下有 {bookings.length} 筆訂單, 刪除後這些訂單會 unlink。
+              </p>
+            )}
+          </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button>
             <Button variant="destructive" onClick={handleDelete} disabled={deleting}>
@@ -366,7 +475,25 @@ export default function GroupDetailPage() {
                         {/* Booking header */}
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7eb] bg-[#f9fafb] px-4 py-2.5">
                           <div className="flex items-center gap-3">
-                            <a href={`/bookings/${b.id}`} className="text-sm font-semibold text-[#74a2b4] hover:underline">{b.booking_number}</a>
+                            <a href={`/bookings/${b.id}?from=group`} className="text-sm font-semibold text-[#74a2b4] hover:underline">{b.booking_number}</a>
+                            {(() => {
+                              if (b.status === "cancelled") return null;
+                              const isDayTour = b.is_custom && b.custom_type === "day_tour";
+                              if (isDayTour) return null;
+                              const issues: string[] = [];
+                              if ((b.hotelReservations?.length || 0) === 0) issues.push("No rooms");
+                              const validFlights = (b.flights || []).filter((f) => f.flight_time).length;
+                              if (validFlights < 2) issues.push("Flight time missing");
+                              if (issues.length === 0) return null;
+                              return (
+                                <span
+                                  title={issues.join(" · ")}
+                                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-100 px-1 text-[10px] font-bold text-amber-700"
+                                >
+                                  ⚠
+                                </span>
+                              );
+                            })()}
                             <span className="text-sm font-medium text-[#374151]">{b.representative_name}</span>
                             {b.representative_contact && <span className="text-sm text-[#6b7280]">{b.representative_contact}</span>}
                             <span className="rounded-full bg-[#e5e7eb] px-2 py-0.5 text-xs text-[#6b7280]">{b.guest_count} pax</span>

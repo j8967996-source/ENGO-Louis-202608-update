@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 
 interface Group {
@@ -16,6 +17,8 @@ interface Group {
   notes: string | null;
   tour_types: { code: string; name: string } | null;
   group_guides: { role: string; guides: { name: string; calendar_color: string } }[];
+  // 不算 cancelled 的有效 booking 數 (空團檢查用)
+  activeBookingCount: number;
 }
 
 export default function GroupsListPage() {
@@ -26,12 +29,20 @@ export default function GroupsListPage() {
   useEffect(() => {
     (async () => {
       setLoading(true);
+      // 一次撈 groups + 它們底下的 bookings (只要 id + status 算數量用)
       const { data, error } = await supabase
         .from("groups")
-        .select("id, group_number, start_date, end_date, notes, tour_types(code, name), group_guides(role, guides(name, calendar_color))")
+        .select("id, group_number, start_date, end_date, notes, tour_types(code, name), group_guides(role, guides(name, calendar_color)), bookings(id, status)")
         .order("start_date", { ascending: true });
-      if (error) toast.error(error.message);
-      else setGroups((data as unknown as Group[]) || []);
+      if (error) {
+        toast.error(error.message);
+      } else {
+        const enriched = ((data as any[]) || []).map((g) => ({
+          ...g,
+          activeBookingCount: (g.bookings || []).filter((b: any) => b.status !== "cancelled").length,
+        }));
+        setGroups(enriched as Group[]);
+      }
       setLoading(false);
     })();
   }, []);
@@ -57,13 +68,26 @@ export default function GroupsListPage() {
           </TableHeader>
           <TableBody>
             {loading ? (
-              <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+              [...Array(5)].map((_, i) => (
+                <TableRow key={`skel-${i}`}>
+                  {[...Array(5)].map((__, j) => (
+                    <TableCell key={j}><Skeleton className="h-4 w-full max-w-[120px]" /></TableCell>
+                  ))}
+                </TableRow>
+              ))
             ) : groups.length === 0 ? (
               <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground">No groups</TableCell></TableRow>
             ) : groups.map((g) => (
               <TableRow key={g.id} className="cursor-pointer hover:bg-[#f9fafb]">
                 <TableCell>
-                  <a href={`/groups/${g.id}`} className="font-medium text-[#74a2b4] hover:underline">{g.group_number}</a>
+                  <div className="flex items-center gap-1.5">
+                    <a href={`/groups/${g.id}`} className="font-medium text-[#74a2b4] hover:underline">{g.group_number}</a>
+                    {g.activeBookingCount === 0 && (
+                      <Badge variant="secondary" className="bg-amber-100 text-amber-700 hover:bg-amber-200 border-transparent text-[10px] px-1.5 py-0" title="此團底下沒有任何有效訂單">
+                        空團
+                      </Badge>
+                    )}
+                  </div>
                 </TableCell>
                 <TableCell className="text-sm">{g.start_date} ~ {g.end_date}</TableCell>
                 <TableCell>{g.tour_types ? `${g.tour_types.code} - ${g.tour_types.name}` : "-"}</TableCell>

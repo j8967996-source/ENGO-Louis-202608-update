@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { notifyBookingGuides } from "@/lib/notifications";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -186,15 +187,16 @@ export async function POST(request: NextRequest) {
 
     if (!title) continue;
 
-    // Write notification
-    await supabase.from("notifications").insert({
-      type: notificationType,
-      title,
-      message,
-      booking_id: hr.booking_id,
-      hotel_reservation_id: hr.id,
-      metadata,
-    });
+    // 通知這筆 booking 上的所有導遊 (有後台帳號的)
+    if (hr.booking_id) {
+      await notifyBookingGuides(supabase, hr.booking_id, {
+        type: notificationType,
+        title,
+        message,
+        hotel_reservation_id: hr.id,
+        metadata,
+      });
+    }
 
     // Push LINE message
     if (lineGroupId && lineText) {

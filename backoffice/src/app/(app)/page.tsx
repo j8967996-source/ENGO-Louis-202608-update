@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo, useRef } from "react";
+import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { toDateStr, todayPH } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +37,9 @@ interface CalendarEntry {
   group_id?: string | null;
   is_custom?: boolean;
   custom_type?: string | null;
+  status?: string;
+  has_warning?: boolean;
+  warning_msg?: string;
   guides: { guide: { name: string; calendar_color: string }; role: string }[];
 }
 
@@ -53,6 +57,7 @@ interface TourType {
 
 export default function CalendarPage() {
   const supabase = createClient();
+  const router = useRouter();
   const [entries, setEntries] = useState<CalendarEntry[]>([]);
   const [guides, setGuides] = useState<Guide[]>([]);
   const [tourTypes, setTourTypes] = useState<TourType[]>([]);
@@ -93,6 +98,21 @@ export default function CalendarPage() {
   const [dayoffEditData, setDayoffEditData] = useState<{ id: string; guide_id: string; start_date: string; end_date: string } | null>(null);
   const [dayoffEditSaving, setDayoffEditSaving] = useState(false);
 
+  // "+N more" popover for cells with too many items
+  const [dayMorePopover, setDayMorePopover] = useState<{
+    date: Date;
+    entries: CalendarEntry[];
+    shadows: typeof flightShadows;
+    dayoffs: typeof dayoffs;
+    x: number;
+    y: number;
+  } | null>(null);
+  const dayMorePopoverRef = useRef<HTMLDivElement>(null);
+
+  // 每格最多顯示的項目數 (含 entries + flight shadows + dayoffs)
+  // 超過時會顯示 "+N more" 膠囊讓使用者點開看全部
+  const MAX_VISIBLE_ITEMS = 4;
+
   useEffect(() => {
     fetchData();
   }, [currentMonth]);
@@ -110,6 +130,9 @@ export default function CalendarPage() {
       }
       if (flightPopoverRef.current && !flightPopoverRef.current.contains(e.target as Node)) {
         setFlightPopover(null); setFlightPopoverData(null);
+      }
+      if (dayMorePopoverRef.current && !dayMorePopoverRef.current.contains(e.target as Node)) {
+        setDayMorePopover(null);
       }
     }
     document.addEventListener("mousedown", handleClick);
@@ -134,7 +157,7 @@ export default function CalendarPage() {
       supabase
         .from("bookings")
         .select(
-          "id, booking_number, start_date, end_date, representative_name, representative_contact, tour_type_id, group_id, is_custom, custom_type, tour_types(code, name), booking_guides(role, guides(name, calendar_color))"
+          "id, booking_number, start_date, end_date, representative_name, representative_contact, tour_type_id, group_id, is_custom, custom_type, status, tour_types(code, name), booking_guides(role, guides(name, calendar_color)), hotel_reservations(id), flights(id, flight_time)"
         )
         .or(`and(start_date.lte.${endOfMonth},end_date.gte.${startOfMonth})`),
       supabase
@@ -151,24 +174,37 @@ export default function CalendarPage() {
 
     setDayoffs((dayoffRes.data || []) as any);
 
-    const bookings: CalendarEntry[] = (bookingRes.data || []).map((b: any) => ({
-      id: b.id,
-      number: b.booking_number,
-      start_date: b.start_date,
-      end_date: b.end_date,
-      representative_name: b.representative_name,
-      representative_contact: b.representative_contact,
-      tour_type: b.tour_types,
-      tour_type_id: b.tour_type_id,
-      type: "booking" as const,
-      group_id: b.group_id,
-      is_custom: b.is_custom,
-      custom_type: b.custom_type,
-      guides: (b.booking_guides || []).map((bg: any) => ({
-        guide: bg.guides,
-        role: bg.role,
-      })),
-    }));
+    const bookings: CalendarEntry[] = (bookingRes.data || []).map((b: any) => {
+      // 防呆: 檢查沒訂房 / 沒填飛機時間 (day tour 全部跳過)
+      const issues: string[] = [];
+      const isDayTour = b.is_custom && b.custom_type === "day_tour";
+      if (b.status !== "cancelled" && !isDayTour) {
+        if ((b.hotel_reservations?.length || 0) === 0) issues.push("No rooms");
+        const validFlights = (b.flights || []).filter((f: any) => f.flight_time).length;
+        if (validFlights < 2) issues.push("Flight time missing");
+      }
+      return {
+        id: b.id,
+        number: b.booking_number,
+        start_date: b.start_date,
+        end_date: b.end_date,
+        representative_name: b.representative_name,
+        representative_contact: b.representative_contact,
+        tour_type: b.tour_types,
+        tour_type_id: b.tour_type_id,
+        type: "booking" as const,
+        group_id: b.group_id,
+        is_custom: b.is_custom,
+        custom_type: b.custom_type,
+        status: b.status,
+        has_warning: issues.length > 0,
+        warning_msg: issues.join(" · "),
+        guides: (b.booking_guides || []).map((bg: any) => ({
+          guide: bg.guides,
+          role: bg.role,
+        })),
+      };
+    });
 
     const grps: CalendarEntry[] = (groupRes.data || []).map((g: any) => ({
       id: g.id,
@@ -335,6 +371,9 @@ export default function CalendarPage() {
       if (!quickAddForm.start_date || !quickAddForm.end_date || !quickAddDayoffGuide) {
         toast.error("Fill required fields"); setQuickAddSaving(false); return;
       }
+      if (quickAddForm.end_date < quickAddForm.start_date) {
+        toast.error("結束日期不能早於起始日期"); setQuickAddSaving(false); return;
+      }
       const { error } = await supabase.from("guide_dayoffs").insert({
         guide_id: quickAddDayoffGuide,
         start_date: quickAddForm.start_date,
@@ -348,6 +387,9 @@ export default function CalendarPage() {
 
     if (!quickAddForm.start_date || !quickAddForm.end_date || !quickAddForm.tour_type_id) {
       toast.error("Fill required fields"); setQuickAddSaving(false); return;
+    }
+    if (quickAddForm.end_date < quickAddForm.start_date) {
+      toast.error("結束日期不能早於起始日期"); setQuickAddSaving(false); return;
     }
 
     const [yy, mm, dd] = quickAddForm.start_date.split("-");
@@ -378,7 +420,7 @@ export default function CalendarPage() {
       toast.success(`${quickAddType === "booking" ? "Booking" : "Group"} ${number} created`);
       setQuickAddOpen(false);
       fetchData();
-      window.location.href = quickAddType === "booking" ? `/bookings/${data.id}` : `/groups/${data.id}`;
+      router.push(quickAddType === "booking" ? `/bookings/${data.id}` : `/groups/${data.id}`);
     }
     setQuickAddSaving(false);
   }
@@ -386,6 +428,9 @@ export default function CalendarPage() {
   // Dayoff edit / delete
   async function handleDayoffUpdate() {
     if (!dayoffEditData) return;
+    if (dayoffEditData.end_date < dayoffEditData.start_date) {
+      toast.error("結束日期不能早於起始日期"); return;
+    }
     setDayoffEditSaving(true);
     const { error } = await supabase.from("guide_dayoffs").update({
       guide_id: dayoffEditData.guide_id,
@@ -399,6 +444,7 @@ export default function CalendarPage() {
 
   async function handleDayoffDelete() {
     if (!dayoffEditData) return;
+    if (!window.confirm("確定刪除這筆請假？")) return;
     setDayoffEditSaving(true);
     const { error } = await supabase.from("guide_dayoffs").delete().eq("id", dayoffEditData.id);
     if (error) toast.error(error.message);
@@ -522,6 +568,25 @@ export default function CalendarPage() {
             const isToday = toDateStr(date) === today;
             const dayEntries = entriesOnDay(date);
             const dayShadows = shadowsOnDay(date);
+            const dateStr = toDateStr(date);
+            const dayDayoffs = dayoffs.filter((d) => d.start_date <= dateStr && d.end_date >= dateStr);
+            // 計算可見項目: 超過 MAX 時保留一格給 "+N more" 膠囊
+            const totalItems = dayEntries.length + dayShadows.length + dayDayoffs.length;
+            const overflowCount = totalItems > MAX_VISIBLE_ITEMS ? totalItems - (MAX_VISIBLE_ITEMS - 1) : 0;
+            let entriesBudget = dayEntries.length;
+            let shadowsBudget = dayShadows.length;
+            let dayoffsBudget = dayDayoffs.length;
+            if (overflowCount > 0) {
+              let budget = MAX_VISIBLE_ITEMS - 1;
+              entriesBudget = Math.min(budget, dayEntries.length);
+              budget -= entriesBudget;
+              shadowsBudget = Math.min(budget, dayShadows.length);
+              budget -= shadowsBudget;
+              dayoffsBudget = Math.min(budget, dayDayoffs.length);
+            }
+            const visibleEntries = dayEntries.slice(0, entriesBudget);
+            const visibleShadows = dayShadows.slice(0, shadowsBudget);
+            const visibleDayoffs = dayDayoffs.slice(0, dayoffsBudget);
             return (
               <div
                 key={i}
@@ -535,7 +600,7 @@ export default function CalendarPage() {
                     {date.getDate()}
                   </div>
                     <div className="space-y-px">
-                      {dayEntries.map((entry) => {
+                      {visibleEntries.map((entry) => {
                         const color = getEntryColor(entry);
                         const background = getEntryBackground(entry);
                         const isStart = isStartDay(entry, date);
@@ -564,6 +629,7 @@ export default function CalendarPage() {
                                 <span className="truncate">
                                   {entry.type === "group" ? "★ " : ""}
                                   {entry.is_custom ? (entry.custom_type === "day_tour" ? "☀ " : "♥ ") : ""}
+                                  {entry.has_warning && <span title={entry.warning_msg}>⚠ </span>}
                                   {entry.number}
                                 </span>
                               )}
@@ -584,9 +650,9 @@ export default function CalendarPage() {
                       })}
                     </div>
                     {/* Flight extended stay shadows */}
-                    {dayShadows.length > 0 && (
+                    {visibleShadows.length > 0 && (
                       <div className="space-y-px mt-px">
-                        {dayShadows.map((shadow, si) => (
+                        {visibleShadows.map((shadow, si) => (
                           <div
                             key={`shadow-${si}`}
                             className="flex items-center truncate px-1 py-[4px] text-[11px] font-medium cursor-pointer hover:opacity-70"
@@ -601,48 +667,69 @@ export default function CalendarPage() {
                         ))}
                       </div>
                     )}
-                    {/* Guide day offs — pinned to bottom */}
-                    <div className="absolute bottom-0 left-0 right-0">
-                    {dayoffs.filter((d) => d.start_date <= toDateStr(date) && d.end_date >= toDateStr(date)).map((d: any) => {
-                      const dateStr = toDateStr(date);
-                      const isStart = d.start_date === dateStr;
-                      const isEnd = d.end_date === dateStr;
-                      return (
-                        <div key={d.id} className="relative">
-                          <div
-                            className={`flex items-center gap-1 py-[3px] text-[10px] font-medium bg-[#d1d5db] text-[#6b7280] cursor-pointer hover:bg-[#c4c9d1] transition-colors ${
-                              isStart && isEnd ? "rounded-md px-1.5 mx-0.5"
-                              : isStart ? "rounded-l-md pl-1.5 pr-0"
-                              : isEnd ? "rounded-r-md pl-0 pr-0 mr-0.5"
-                              : "px-0"
-                            }`}
-                            style={{
-                              marginLeft: isStart ? "2px" : "0",
-                              marginRight: isEnd ? "2px" : "0",
-                            }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDayoffEditData({ id: d.id, guide_id: d.guide_id, start_date: d.start_date, end_date: d.end_date });
-                              setDayoffEditOpen(true);
-                            }}
-                          >
-                            {isStart && <><span className="italic font-bold">zz</span><span className="truncate">{d.guides?.name} off</span></>}
-                          </div>
-                          {isEnd && !isStart && (
-                            <div style={{
-                              position: "absolute",
-                              right: "2px",
-                              top: "-6px",
-                              bottom: "-6px",
-                              width: "4px",
-                              backgroundColor: "#9ca3af",
-                              borderRadius: "2px",
-                            }} />
-                          )}
-                        </div>
-                      );
-                    })}
-                    </div>
+                    {/* Guide day offs */}
+                    {visibleDayoffs.length > 0 && (
+                      <div className="space-y-px mt-px">
+                        {visibleDayoffs.map((d: any) => {
+                          const isStart = d.start_date === dateStr;
+                          const isEnd = d.end_date === dateStr;
+                          return (
+                            <div key={d.id} className="relative">
+                              <div
+                                className={`flex items-center gap-1 py-[3px] text-[10px] font-medium bg-[#d1d5db] text-[#6b7280] cursor-pointer hover:bg-[#c4c9d1] transition-colors ${
+                                  isStart && isEnd ? "rounded-md px-1.5 mx-0.5"
+                                  : isStart ? "rounded-l-md pl-1.5 pr-0"
+                                  : isEnd ? "rounded-r-md pl-0 pr-0 mr-0.5"
+                                  : "px-0"
+                                }`}
+                                style={{
+                                  marginLeft: isStart ? "2px" : "0",
+                                  marginRight: isEnd ? "2px" : "0",
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDayoffEditData({ id: d.id, guide_id: d.guide_id, start_date: d.start_date, end_date: d.end_date });
+                                  setDayoffEditOpen(true);
+                                }}
+                              >
+                                {isStart && <><span className="italic font-bold">zz</span><span className="truncate">{d.guides?.name} off</span></>}
+                              </div>
+                              {isEnd && !isStart && (
+                                <div style={{
+                                  position: "absolute",
+                                  right: "2px",
+                                  top: "-6px",
+                                  bottom: "-6px",
+                                  width: "4px",
+                                  backgroundColor: "#9ca3af",
+                                  borderRadius: "2px",
+                                }} />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {/* +N more 膠囊 */}
+                    {overflowCount > 0 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                          setDayMorePopover({
+                            date,
+                            entries: dayEntries,
+                            shadows: dayShadows,
+                            dayoffs: dayDayoffs,
+                            x: rect.left,
+                            y: rect.bottom + 4,
+                          });
+                        }}
+                        className="mt-px w-full rounded-md bg-[#f3f4f6] px-1.5 py-[3px] text-left text-[10px] font-medium text-[#6b7280] hover:bg-[#e5e7eb]"
+                      >
+                        +{overflowCount} more
+                      </button>
+                    )}
                 </>
               </div>
             );
@@ -662,6 +749,95 @@ export default function CalendarPage() {
         <span className="text-xs text-[#9ca3af]">✈ = Extended stay (flight outside group dates)</span>
         <span className="text-xs text-[#9ca3af]">Double-click date to quick-add</span>
       </div>
+
+      {/* +N more Popover */}
+      {dayMorePopover && (
+        <div
+          ref={dayMorePopoverRef}
+          className="fixed z-50 rounded-xl border border-[#e5e7eb] bg-white p-3 shadow-lg"
+          style={{
+            width: window.innerWidth < 768 ? window.innerWidth - 32 : 280,
+            left: window.innerWidth < 768 ? 16 : Math.min(dayMorePopover.x, window.innerWidth - 290),
+            ...(dayMorePopover.y > window.innerHeight * 0.6
+              ? { bottom: window.innerHeight - dayMorePopover.y + 8 }
+              : { top: dayMorePopover.y }),
+          }}
+        >
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-[#111827]">
+                {dayMorePopover.date.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
+              </span>
+              <span className="text-[11px] text-[#9ca3af]">
+                {dayMorePopover.entries.length + dayMorePopover.shadows.length + dayMorePopover.dayoffs.length} items
+              </span>
+            </div>
+            <div className="max-h-[320px] space-y-1 overflow-y-auto">
+              {dayMorePopover.entries.map((entry) => {
+                const background = getEntryBackground(entry);
+                return (
+                  <div
+                    key={entry.id}
+                    onClick={(e) => {
+                      setDayMorePopover(null);
+                      handleEntryClick(e, entry);
+                    }}
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-[11px] text-white hover:opacity-90"
+                    style={{ background }}
+                  >
+                    <span className="truncate">
+                      {entry.type === "group" ? "★ " : ""}
+                      {entry.is_custom ? (entry.custom_type === "day_tour" ? "☀ " : "♥ ") : ""}
+                      {entry.has_warning && <span title={entry.warning_msg}>⚠ </span>}
+                      {entry.number}
+                    </span>
+                    {(entry.representative_contact || entry.representative_name) && (
+                      <span className="ml-auto truncate text-white/80">
+                        {entry.representative_contact || entry.representative_name}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+              {dayMorePopover.shadows.map((shadow, si) => (
+                <div
+                  key={`pop-shadow-${si}`}
+                  onClick={(e) => {
+                    setDayMorePopover(null);
+                    handleFlightShadowClick(e, shadow);
+                  }}
+                  className="flex cursor-pointer items-center gap-2 rounded-md border border-dashed px-2 py-1.5 text-[11px] font-medium hover:bg-[#f9fafb]"
+                  style={{ color: shadow.color, borderColor: shadow.color }}
+                >
+                  <span className="truncate">✈ {shadow.label}{shadow.pax > 0 ? ` ×${shadow.pax}` : ""}</span>
+                  <span className="ml-auto text-[10px] text-[#9ca3af]">{shadow.shadowType === "early" ? "Early" : "Extended"}</span>
+                </div>
+              ))}
+              {dayMorePopover.dayoffs.map((d: any) => (
+                <div
+                  key={`pop-dayoff-${d.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDayMorePopover(null);
+                    setDayoffEditData({ id: d.id, guide_id: d.guide_id, start_date: d.start_date, end_date: d.end_date });
+                    setDayoffEditOpen(true);
+                  }}
+                  className="flex cursor-pointer items-center gap-2 rounded-md bg-[#d1d5db] px-2 py-1.5 text-[11px] font-medium text-[#6b7280] hover:bg-[#c4c9d1]"
+                >
+                  <span className="italic font-bold">zz</span>
+                  <span className="truncate">{d.guides?.name} off</span>
+                </div>
+              ))}
+            </div>
+            <button
+              onClick={() => setDayMorePopover(null)}
+              className="w-full rounded-md border border-[#e5e7eb] px-3 py-1.5 text-xs text-[#6b7280] hover:bg-[#f3f4f6]"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Flight Shadow Popover */}
       {flightPopover && (

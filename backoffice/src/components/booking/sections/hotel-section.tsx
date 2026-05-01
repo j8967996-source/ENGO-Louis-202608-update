@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { BedDouble, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { formatDateTime } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -18,7 +19,17 @@ interface Reservation {
   last_synced_at: string | null;
 }
 
-export function HotelSection({ bookingId }: { bookingId: string }) {
+export function HotelSection({
+  bookingId,
+  onChange,
+  bookingStartDate,
+  bookingEndDate,
+}: {
+  bookingId: string;
+  onChange?: () => void;
+  bookingStartDate?: string;
+  bookingEndDate?: string;
+}) {
   const supabase = createClient();
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [newResId, setNewResId] = useState("");
@@ -81,6 +92,7 @@ export function HotelSection({ bookingId }: { bookingId: string }) {
       toast.error("Added but sync failed");
     }
     fetchReservations();
+    onChange?.();
     setAdding(false);
   }
 
@@ -88,6 +100,7 @@ export function HotelSection({ bookingId }: { bookingId: string }) {
     if (!confirm("Remove this reservation?")) return;
     await supabase.from("hotel_reservations").delete().eq("id", id);
     fetchReservations();
+    onChange?.();
   }
 
   async function syncOne(reservation: Reservation) {
@@ -219,7 +232,7 @@ export function HotelSection({ bookingId }: { bookingId: string }) {
                     )}
                   </TableCell>
                   <TableCell className="text-xs text-[#6b7280]">
-                    {r.last_synced_at ? new Date(r.last_synced_at).toLocaleString() : "-"}
+                    {formatDateTime(r.last_synced_at)}
                   </TableCell>
                   <TableCell>
                     <div className="flex gap-2">
@@ -279,7 +292,7 @@ export function HotelSection({ bookingId }: { bookingId: string }) {
                           </button>
                         )}
                         <span className="text-[10px] text-[#9ca3af]">
-                          {r.last_synced_at ? `Synced: ${new Date(r.last_synced_at).toLocaleString()}` : "Not synced"}
+                          {r.last_synced_at ? `Synced: ${formatDateTime(r.last_synced_at)}` : "Not synced"}
                         </span>
                       </div>
                     </div>
@@ -292,13 +305,30 @@ export function HotelSection({ bookingId }: { bookingId: string }) {
                           {d.adults != null && (
                             <div><span className="font-medium text-[#111827]">Guests:</span> {d.adults} adult{d.adults > 1 ? "s" : ""}{d.children ? `, ${d.children} child` : ""}</div>
                           )}
-                          {d.startDate && d.endDate && (
-                            <div className="flex items-center gap-1.5 rounded-full border border-[#74a2b4]/40 bg-[#74a2b4]/8 px-3 py-1 w-fit">
-                              <BedDouble className="h-4 w-4 shrink-0 text-[#74a2b4]" />
-                              <span className="text-xs font-semibold uppercase tracking-wide text-[#74a2b4]">Stay</span>
-                              <span className="text-sm font-semibold text-[#111827] whitespace-nowrap">{d.startDate} ~ {d.endDate}</span>
-                            </div>
-                          )}
+                          {d.startDate && d.endDate && (() => {
+                            // 訂房日期超出 booking 範圍 → 標紅警示
+                            const outOfRange =
+                              bookingStartDate && bookingEndDate &&
+                              (d.startDate < bookingStartDate || d.endDate > bookingEndDate);
+                            return (
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <div className={`flex items-center gap-1.5 rounded-full border px-3 py-1 w-fit ${
+                                  outOfRange
+                                    ? "border-red-300 bg-red-50"
+                                    : "border-[#74a2b4]/40 bg-[#74a2b4]/8"
+                                }`}>
+                                  <BedDouble className={`h-4 w-4 shrink-0 ${outOfRange ? "text-red-600" : "text-[#74a2b4]"}`} />
+                                  <span className={`text-xs font-semibold uppercase tracking-wide ${outOfRange ? "text-red-600" : "text-[#74a2b4]"}`}>Stay</span>
+                                  <span className="text-sm font-semibold text-[#111827] whitespace-nowrap">{d.startDate} ~ {d.endDate}</span>
+                                </div>
+                                {outOfRange && (
+                                  <span className="text-[11px] text-red-600" title={`Booking 是 ${bookingStartDate} ~ ${bookingEndDate}`}>
+                                    ⚠ 超出訂單日期 ({bookingStartDate} ~ {bookingEndDate})
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                         {Array.isArray(d.assigned) && d.assigned.length > 0 && (
                           <div className="rounded-md border border-[#e5e7eb] overflow-hidden">

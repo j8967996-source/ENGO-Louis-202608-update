@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { Pencil } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { formatDateTime } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +58,8 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
   const [autoLoaded, setAutoLoaded] = useState(false);
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
   const [modalKey, setModalKey] = useState(0);
+  // 報價表 (緩存避免重複查): 第一次 mount 時撈一次, auto-insert 跟 openModal 都用這份
+  const [priceTier, setPriceTier] = useState<{ unit_price: number } | null>(null);
 
   // Form state
   const [form, setForm] = useState({
@@ -79,13 +82,35 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
   }, [booking.id]);
 
   useEffect(() => {
-    fetchFolio();
-    supabase.from("transaction_codes").select("id, code, name, type").eq("active", true).order("code")
-      .then(({ data }) => setTxCodes(data || []));
-    supabase.from("sales_remittances").select("id, remittance_number").eq("status", "open").order("remittance_number")
-      .then(({ data }) => setRemittances(data || []));
-    supabase.from("guests").select("id").eq("booking_id", booking.id).eq("is_cancelled", false)
-      .then(({ data }) => setActivePax(data?.length || 0));
+    // 並行撈所有初始資料 (取代原本各跑各的 .then)
+    (async () => {
+      const [folioP, txP, remP, guestP, priceP] = await Promise.all([
+        // folio: fetchFolio 自己會 setLines + setFetchDone
+        fetchFolio(),
+        supabase.from("transaction_codes").select("id, code, name, type").eq("active", true).order("code"),
+        supabase.from("sales_remittances").select("id, remittance_number").eq("status", "open").order("remittance_number"),
+        supabase.from("guests").select("id").eq("booking_id", booking.id).eq("is_cancelled", false),
+        // 預先撈報價, 避免後面 auto-insert + openModal 各自重撈
+        booking.tour_type_id && booking.start_date
+          ? supabase
+              .from("service_item_prices")
+              .select("unit_price, tier_min, tier_max")
+              .eq("tour_type_id", booking.tour_type_id)
+              .lte("effective_from", booking.start_date)
+              .gte("effective_to", booking.start_date)
+              .order("tier_min", { ascending: false })
+          : Promise.resolve({ data: [] }),
+      ]);
+      setTxCodes(txP.data || []);
+      setRemittances(remP.data || []);
+      const pax = guestP.data?.length || 0;
+      setActivePax(pax);
+      // 從拉到的價格挑符合人數的那一筆
+      const matchingPrice = (priceP.data || []).find((p: any) =>
+        (p.tier_min ?? 0) <= pax && (p.tier_max == null || p.tier_max >= pax)
+      ) || (priceP.data || [])[0];
+      if (matchingPrice) setPriceTier(matchingPrice);
+    })();
 
     // Realtime: auto-refresh when folio_lines change (e.g. from ItemsSection)
     const channel = supabase
@@ -101,28 +126,15 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
     return () => { supabase.removeChannel(channel); };
   }, [fetchFolio, booking.id]);
 
-  // Auto-insert revenue if folio is empty and pricing exists
+  // Auto-insert revenue if folio is empty and pricing exists (用緩存的 priceTier, 不再重撈)
   useEffect(() => {
-    if (!fetchDone || autoLoaded || activePax === 0 || !booking.tour_type_id || !booking.start_date || txCodes.length === 0) return;
+    if (!fetchDone || autoLoaded || activePax === 0 || !priceTier || txCodes.length === 0) return;
     const hasRevenue = lines.some((l) => l.type === "revenue");
     if (hasRevenue) { setAutoLoaded(true); return; }
 
     setAutoLoaded(true);
     (async () => {
-      const { data: prices } = await supabase
-        .from("service_item_prices")
-        .select("unit_price")
-        .eq("tour_type_id", booking.tour_type_id)
-        .lte("effective_from", booking.start_date)
-        .gte("effective_to", booking.start_date)
-        .lte("tier_min", activePax)
-        .or(`tier_max.gte.${activePax},tier_max.is.null`)
-        .order("tier_min", { ascending: false })
-        .limit(1);
-
-      if (!prices || prices.length === 0) return;
-
-      const unitPrice = prices[0].unit_price;
+      const unitPrice = priceTier.unit_price;
       const total = unitPrice * activePax;
       const revCode = txCodes.find((c) => c.type === "revenue");
       if (!revCode) return;
@@ -139,7 +151,7 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
       fetchFolio();
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchDone, activePax, txCodes.length]);
+  }, [fetchDone, activePax, txCodes.length, priceTier]);
 
   function resetForm() {
     setForm({ transaction_code_id: "", remittance_id: "", amount: "", reference_number: "", description: "", reason: "" });
@@ -152,26 +164,13 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
     setModalKey((k) => k + 1);
     setModalType(type);
 
-    if (type === "revenue" && booking.tour_type_id && booking.start_date && activePax > 0) {
-      const { data } = await supabase
-        .from("service_item_prices")
-        .select("unit_price, tier_min")
-        .eq("tour_type_id", booking.tour_type_id)
-        .lte("effective_from", booking.start_date)
-        .gte("effective_to", booking.start_date)
-        .lte("tier_min", activePax)
-        .or(`tier_max.gte.${activePax},tier_max.is.null`)
-        .order("tier_min", { ascending: false })
-        .limit(1);
-
-      if (data && data.length > 0) {
-        const unitPrice = data[0].unit_price;
-        const total = unitPrice * activePax;
-        setForm((p) => ({ ...p, amount: String(total) }));
-        setSuggestedHint(
-          `TWD ${unitPrice.toLocaleString()} /pax × ${activePax} pax = TWD ${total.toLocaleString()}`
-        );
-      }
+    if (type === "revenue" && priceTier && activePax > 0) {
+      const unitPrice = priceTier.unit_price;
+      const total = unitPrice * activePax;
+      setForm((p) => ({ ...p, amount: String(total) }));
+      setSuggestedHint(
+        `TWD ${unitPrice.toLocaleString()} /pax × ${activePax} pax = TWD ${total.toLocaleString()}`
+      );
     }
   }
 
@@ -348,7 +347,7 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
           </div>
           {line.description && <div className="text-xs text-[#9ca3af]">{line.description}</div>}
           <div className="text-[10px] text-[#9ca3af]">
-            {new Date(line.created_at).toLocaleString()}
+            {formatDateTime(line.created_at)}
             {line.sales_remittances && <span className="ml-2">SR: {line.sales_remittances.remittance_number}</span>}
           </div>
         </div>

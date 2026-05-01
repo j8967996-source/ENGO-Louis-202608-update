@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { formatDateTime } from "@/lib/utils";
 import {
   CalendarDays, BookOpen, Users, Map,
   Compass, UserCheck, Package, Tag, CreditCard, Code2, UserCog,
@@ -41,6 +42,18 @@ interface Notification {
   created_at: string;
 }
 
+// 通知類型 → emoji 對應表
+const NOTIFICATION_EMOJI: Record<string, string> = {
+  room_change: "🏨",
+  dates_change: "📅",
+  status_change: "🔄",
+  booking_created: "➕",
+  group_starting_tomorrow: "👥",
+  booking_starting_tomorrow: "📋",
+  early_flight_tomorrow: "✈️",
+  flight_time_missing: "⏰",
+};
+
 export function AppSidebar({ username }: { username: string }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -50,32 +63,69 @@ export function AppSidebar({ username }: { username: string }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
-  const fetchNotifications = useCallback(async () => {
-    const { data, count } = await supabase
-      .from("notifications")
-      .select("*", { count: "exact" })
-      .eq("is_read", false)
-      .order("created_at", { ascending: false })
-      .limit(20);
-    setNotifications((data as Notification[]) || []);
-    setUnreadCount(count || 0);
+  // 拿當前登入者 id (通知是 per-user 的)
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data: { user } }) => {
+      setCurrentUserId(user?.id ?? null);
+    });
   }, []);
 
-  useEffect(() => {
-    fetchNotifications();
-    // Poll every 30 seconds for new notifications
-    const interval = setInterval(fetchNotifications, 30000);
-    return () => clearInterval(interval);
-  }, [fetchNotifications]);
+  const fetchNotifications = useCallback(async () => {
+    if (!currentUserId) return;
+    // 撈最近 50 筆 (含已讀, 才能讓使用者標回未讀); unreadCount 另外算
+    const [listRes, countRes] = await Promise.all([
+      supabase
+        .from("notifications")
+        .select("*")
+        .eq("user_id", currentUserId)
+        .order("created_at", { ascending: false })
+        .limit(50),
+      supabase
+        .from("notifications")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", currentUserId)
+        .eq("is_read", false),
+    ]);
+    setNotifications((listRes.data as Notification[]) || []);
+    setUnreadCount(countRes.count || 0);
+  }, [currentUserId]);
 
-  async function markAsRead(id: string) {
-    await supabase.from("notifications").update({ is_read: true }).eq("id", id);
+  // Realtime: 通知有任何變動就 refetch (取代 30s polling, 多分頁也只開一條 channel)
+  useEffect(() => {
+    if (!currentUserId) return;
+    fetchNotifications();
+    const channel = supabase
+      .channel(`notifications:${currentUserId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${currentUserId}`,
+        },
+        () => fetchNotifications()
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [fetchNotifications, currentUserId]);
+
+  async function setRead(id: string, isRead: boolean) {
+    await supabase.from("notifications").update({ is_read: isRead }).eq("id", id);
     fetchNotifications();
   }
 
   async function markAllRead() {
-    await supabase.from("notifications").update({ is_read: true }).eq("is_read", false);
+    if (!currentUserId) return;
+    await supabase
+      .from("notifications")
+      .update({ is_read: true })
+      .eq("user_id", currentUserId)
+      .eq("is_read", false);
     fetchNotifications();
     setShowNotifications(false);
   }
@@ -151,7 +201,7 @@ export function AppSidebar({ username }: { username: string }) {
 
           {/* Notification Dropdown */}
           {showNotifications && (
-            <div className="absolute right-0 top-full mt-2 w-80 rounded-xl border border-[#e5e7eb] bg-white shadow-lg z-[100]">
+            <div className="absolute left-0 top-full mt-2 w-80 rounded-xl border border-[#e5e7eb] bg-white shadow-lg z-[100]">
               <div className="flex items-center justify-between border-b border-[#e5e7eb] px-4 py-3">
                 <span className="text-sm font-semibold text-[#111827]">Notifications</span>
                 {unreadCount > 0 && (
@@ -167,9 +217,11 @@ export function AppSidebar({ username }: { username: string }) {
                   notifications.map((n) => (
                     <div
                       key={n.id}
-                      className="border-b border-[#f3f4f6] px-4 py-3 hover:bg-[#f9fafb] cursor-pointer"
+                      className={`group relative border-b border-[#f3f4f6] px-4 py-3 hover:bg-[#f9fafb] cursor-pointer ${
+                        n.is_read ? "opacity-60" : ""
+                      }`}
                       onClick={() => {
-                        markAsRead(n.id);
+                        if (!n.is_read) setRead(n.id, true);
                         if (n.booking_id) {
                           router.push(`/bookings/${n.booking_id}`);
                           setShowNotifications(false);
@@ -177,16 +229,26 @@ export function AppSidebar({ username }: { username: string }) {
                       }}
                     >
                       <div className="flex items-start gap-2">
+                        {!n.is_read && (
+                          <span className="mt-1.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#74a2b4]" />
+                        )}
                         <span className="mt-0.5 text-base">
-                          {n.type === "room_change" ? "🏨" : "🔔"}
+                          {NOTIFICATION_EMOJI[n.type] || "🔔"}
                         </span>
                         <div className="flex-1 min-w-0">
                           <div className="text-xs font-semibold text-[#111827]">{n.title}</div>
                           <div className="mt-0.5 text-[11px] text-[#6b7280] whitespace-pre-line">{n.message}</div>
                           <div className="mt-1 text-[10px] text-[#9ca3af]">
-                            {new Date(n.created_at).toLocaleString()}
+                            {formatDateTime(n.created_at)}
                           </div>
                         </div>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setRead(n.id, !n.is_read); }}
+                          className="opacity-0 group-hover:opacity-100 text-[10px] text-[#74a2b4] hover:underline shrink-0"
+                          title={n.is_read ? "標回未讀" : "標已讀"}
+                        >
+                          {n.is_read ? "未讀" : "已讀"}
+                        </button>
                       </div>
                     </div>
                   ))

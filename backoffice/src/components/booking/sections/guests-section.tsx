@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { Trash2, Pencil, Upload } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
@@ -94,7 +94,8 @@ export function GuestsSection({ bookingId }: { bookingId: string }) {
   }
 
   function parseBulkText(text: string) {
-    const trimmed = text.trim();
+    // 全形括號 →半形,讓後面 (M)/(F) 偵測與抓取一致
+    const trimmed = text.replace(/（/g, "(").replace(/）/g, ")").trim();
 
     // ── Format 2: label-colon blocks (e.g. 中文姓名：許程凱) ──────────────
     // Detect by presence of full-width colon ：
@@ -147,33 +148,59 @@ export function GuestsSection({ bookingId }: { bookingId: string }) {
 
     // ── Format 3: "中文 English(M/F)\nYYYY.MM.DD(age)" blocks ───────────
     // Detect by (F) or (M) gender marker in the text
-    if (/\([MF]\)/i.test(trimmed)) {
+    if (/\([MFmf]\)/.test(trimmed)) {
       const blocks = trimmed.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
       return blocks.flatMap((block) => {
         const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
-        if (lines.length < 1) return [];
 
-        // Line 1: 丁尹茜 Ting,Yin-Chien(F)  or  吳婕安Wu,Jie-An(F)
-        const line1 = lines[0];
-        const line1Match = line1.match(/^([\u4e00-\u9fff]+)\s*([A-Za-z][^(]*)\(([MFmf])\)/);
-        if (!line1Match) return [];
-        const name_zh = line1Match[1].trim();
-        const name_en = line1Match[2].trim().replace(/\s*,\s*/g, ",").replace(/\s+-\s+/g, "-").toUpperCase();
-        const gender = line1Match[3].toUpperCase() as "M" | "F";
-
-        // Line 2: 1996.05.19(30)
+        let name_zh: string | null = null;
+        let name_en = "";
+        let gender: "M" | "F" | null = null;
         let birthday: string | null = null;
         let age: number | null = null;
-        if (lines[1]) {
-          const line2Match = lines[1].match(/(\d{4})[.\-](\d{1,2})[.\-](\d{1,2})\((\d+)\)/);
-          if (line2Match) {
-            birthday = `${line2Match[1]}-${line2Match[2].padStart(2, "0")}-${line2Match[3].padStart(2, "0")}`;
-            age = parseInt(line2Match[4]);
+
+        for (const line of lines) {
+          // 含 (M)/(F) 的英文行,前面可能有中文姓名前綴
+          const genderLine = line.match(/^([\u4e00-\u9fff]+)?\s*([A-Za-z][^()]*?)\s*\(([MFmf])\)$/);
+          if (genderLine) {
+            if (genderLine[1] && !name_zh) name_zh = genderLine[1].trim();
+            name_en = genderLine[2].trim().replace(/\s*,\s*/g, ",").replace(/\s+-\s+/g, "-").toUpperCase();
+            gender = genderLine[3].toUpperCase() as "M" | "F";
+            continue;
+          }
+
+          // DOB 行: 1978.01.02 或 1996.05.19(30) 同行帶年紀
+          const dobLine = line.match(/^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})(?:\s*\((\d+)\))?$/);
+          if (dobLine) {
+            birthday = `${dobLine[1]}-${dobLine[2].padStart(2, "0")}-${dobLine[3].padStart(2, "0")}`;
+            if (dobLine[4]) age = parseInt(dobLine[4]);
+            continue;
+          }
+
+          // 單獨年紀行: (48)
+          const ageOnly = line.match(/^\((\d+)\)$/);
+          if (ageOnly) {
+            age = parseInt(ageOnly[1]);
+            continue;
+          }
+
+          // 純中文行 (沒被 gender / dob / age 認領的中文名)
+          if (/^[\u4e00-\u9fff]+$/.test(line) && !name_zh) {
+            name_zh = line;
+            continue;
           }
         }
 
+        // 有生日但沒抓到年紀,以今天回推
+        if (age == null && birthday) {
+          const today = new Date(); const b = new Date(birthday);
+          age = today.getFullYear() - b.getFullYear();
+          if (today.getMonth() < b.getMonth() || (today.getMonth() === b.getMonth() && today.getDate() < b.getDate())) age--;
+        }
+
+        if (!name_en && !name_zh) return [];
         return [{ name_en, name_zh, gender, birthday, age }];
-      }).filter((g) => g.name_en.length > 0);
+      }).filter((g) => g.name_en.length > 0 || !!g.name_zh);
     }
 
     // ── Format 1: tab-separated (English name → age → Chinese name) ──────
@@ -193,8 +220,11 @@ export function GuestsSection({ bookingId }: { bookingId: string }) {
       .filter((g) => g.name_en.length > 0);
   }
 
+  // 緩存 parse 結果, 避免 textarea 每打一個字就 parse 兩次 (preview + Save 按鈕 disabled 都要 parse)
+  const parsedBulk = useMemo(() => parseBulkText(bulkText), [bulkText]);
+
   async function handleBulkSave() {
-    const rows = parseBulkText(bulkText);
+    const rows = parsedBulk;
     if (rows.length === 0) { toast.error("No valid rows found"); return; }
     setBulkSaving(true);
     const { error } = await supabase.from("guests").insert(
@@ -373,19 +403,16 @@ export function GuestsSection({ bookingId }: { bookingId: string }) {
               onChange={(e) => setBulkText(e.target.value)}
               className="font-mono text-xs"
             />
-            {bulkText.trim() && (() => {
-              const rows = parseBulkText(bulkText);
-              return (
-                <p className="text-xs text-[#6b7280]">
-                  解析到 <span className="font-semibold text-[#111827]">{rows.length}</span> 筆資料
-                </p>
-              );
-            })()}
+            {bulkText.trim() && (
+              <p className="text-xs text-[#6b7280]">
+                解析到 <span className="font-semibold text-[#111827]">{parsedBulk.length}</span> 筆資料
+              </p>
+            )}
           </div>
           <DialogFooter>
             <button onClick={() => { setBulkOpen(false); setBulkText(""); }} className="rounded-md border border-[#e5e7eb] px-4 py-2 text-sm hover:bg-[#f3f4f6]">Cancel</button>
-            <button onClick={handleBulkSave} disabled={bulkSaving || parseBulkText(bulkText).length === 0} className="rounded-md bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white hover:bg-[#628d9e] disabled:opacity-50">
-              {bulkSaving ? "Importing..." : `Import ${parseBulkText(bulkText).length} Guests`}
+            <button onClick={handleBulkSave} disabled={bulkSaving || parsedBulk.length === 0} className="rounded-md bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white hover:bg-[#628d9e] disabled:opacity-50">
+              {bulkSaving ? "Importing..." : `Import ${parsedBulk.length} Guests`}
             </button>
           </DialogFooter>
         </DialogContent>

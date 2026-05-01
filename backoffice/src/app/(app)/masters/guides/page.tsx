@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { CrudPage } from "@/components/crud-page";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,6 +19,13 @@ interface Guide {
   calendar_color: string;
   phone: string | null;
   active: boolean;
+  user_id: string | null;
+}
+
+interface BackofficeUser {
+  id: string;
+  username: string;
+  displayName: string;
 }
 
 const COLORS = [
@@ -33,6 +41,14 @@ const COLORS = [
 ];
 
 export default function GuidesPage() {
+  const [users, setUsers] = useState<BackofficeUser[]>([]);
+  useEffect(() => {
+    fetch("/api/users/list")
+      .then((r) => r.json())
+      .then((d) => setUsers(d.users || []))
+      .catch(() => setUsers([]));
+  }, []);
+
   return (
     <CrudPage<Guide>
       title="Guides"
@@ -58,8 +74,17 @@ export default function GuidesPage() {
           ),
         },
         { key: "phone", label: "Phone" },
+        {
+          key: "user_id",
+          label: "Login",
+          render: (r) => {
+            if (!r.user_id) return <span className="text-xs text-amber-600">未綁定</span>;
+            const u = users.find((x) => x.id === r.user_id);
+            return <span className="text-xs">{u?.displayName || r.user_id.slice(0, 8)}</span>;
+          },
+        },
       ]}
-      defaultValues={{ role: "guide", calendar_color: "#a8c4cc", active: true }}
+      defaultValues={{ role: "guide", calendar_color: "#a8c4cc", active: true, user_id: null }}
       orderBy={{ column: "name", ascending: true }}
       renderForm={(data, onChange) => (
         <div className="space-y-4 py-2">
@@ -110,6 +135,26 @@ export default function GuidesPage() {
               value={data.phone || ""}
               onChange={(e) => onChange("phone", e.target.value)}
             />
+          </div>
+          <div className="space-y-2">
+            <Label>登入帳號 (用來收通知)</Label>
+            <Select
+              value={data.user_id || "__none__"}
+              onValueChange={(v) => onChange("user_id", v === "__none__" ? null : v)}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="(不綁定)" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">(不綁定 — 不會收通知)</SelectItem>
+                {users.map((u) => (
+                  <SelectItem key={u.id} value={u.id}>{u.displayName} ({u.username})</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-[10px] text-muted-foreground">
+              綁定後, 此導遊登入會收到「明天起團」「提早飛機」等通知
+            </p>
           </div>
         </div>
       )}

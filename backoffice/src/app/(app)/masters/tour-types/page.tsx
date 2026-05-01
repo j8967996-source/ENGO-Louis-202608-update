@@ -237,6 +237,7 @@ export default function TourTypesPage() {
   }
 
   async function deleteTemplate(id: string) {
+    if (!window.confirm("確定刪除這筆 template？")) return;
     const { error } = await supabase.from("tour_type_templates").delete().eq("id", id);
     if (error) toast.error(error.message);
     else if (editing?.id) fetchTemplates(editing.id);

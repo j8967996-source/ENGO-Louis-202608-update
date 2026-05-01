@@ -1,8 +1,5 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
-import { toast } from "sonner";
 import { GuestsSection } from "./sections/guests-section";
 import { FlightsSection } from "./sections/flights-section";
 import { HotelSection } from "./sections/hotel-section";
@@ -15,22 +12,7 @@ interface Props {
 }
 
 export function OrdersTab({ booking, onRefresh }: Props) {
-  const supabase = createClient();
-  const [groupDates, setGroupDates] = useState<{ start_date: string; end_date: string } | null>(null);
-
-  useEffect(() => {
-    if (booking.group_id) {
-      supabase
-        .from("groups")
-        .select("start_date, end_date")
-        .eq("id", booking.group_id)
-        .single()
-        .then(({ data }) => {
-          if (data) setGroupDates(data);
-        });
-    }
-  }, [booking.group_id]);
-
+  // Group 日期已經跟主 fetch 一起撈進來 (booking.groups), 不再額外 fetch
   return (
     <div className="space-y-6">
       <GuestsSection bookingId={booking.id} />
@@ -38,10 +20,15 @@ export function OrdersTab({ booking, onRefresh }: Props) {
         bookingId={booking.id}
         startDate={booking.start_date}
         endDate={booking.end_date}
-        groupStartDate={groupDates?.start_date}
-        groupEndDate={groupDates?.end_date}
+        groupStartDate={booking.groups?.start_date}
+        groupEndDate={booking.groups?.end_date}
       />
-      <HotelSection bookingId={booking.id} />
+      <HotelSection
+        bookingId={booking.id}
+        onChange={onRefresh}
+        bookingStartDate={booking.start_date}
+        bookingEndDate={booking.end_date}
+      />
       <ItemsSection booking={booking} />
     </div>
   );

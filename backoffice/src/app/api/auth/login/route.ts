@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
+import { secondsUntilEndOfPhtDay } from "@/lib/session";
 
 export async function POST(request: NextRequest) {
   try {
@@ -169,6 +170,10 @@ export async function POST(request: NextRequest) {
       .split(".")[0];
     const cookieName = `sb-${projectRef}-auth-token`;
 
+    // Cookie 活到當天 PHT 23:59:59 結束 (隔天才需要重登)
+    // Supabase access_token 過期時 middleware 會用 refresh_token 自動延展
+    const cookieMaxAge = secondsUntilEndOfPhtDay();
+
     // Supabase SSR stores the session as a JSON-encoded cookie
     // For large tokens it chunks them: sb-xxx-auth-token.0, sb-xxx-auth-token.1, etc.
     const cookieValue = JSON.stringify({
@@ -197,7 +202,7 @@ export async function POST(request: NextRequest) {
         httpOnly: false,
         secure: process.env.NODE_ENV === "production",
         sameSite: "lax",
-        maxAge: session.expires_in,
+        maxAge: cookieMaxAge,
         path: "/",
       });
     } else {
@@ -210,7 +215,7 @@ export async function POST(request: NextRequest) {
           httpOnly: false,
           secure: process.env.NODE_ENV === "production",
           sameSite: "lax",
-          maxAge: session.expires_in,
+          maxAge: cookieMaxAge,
           path: "/",
         });
       });
