@@ -25,6 +25,10 @@ ALTER TABLE guides
 
 CREATE INDEX idx_guides_user ON guides(user_id);
 
+-- 4. 把 notifications 加進 realtime publication
+--    (sidebar 用 realtime subscription 取代 30s polling, 沒這行通知不會即時跳)
+ALTER PUBLICATION supabase_realtime ADD TABLE notifications;
+
 -- =============================================================
 -- 跑完後手動把 guides 對應到登入帳號:
 --   UPDATE guides SET user_id = (SELECT id FROM auth.users WHERE email = 'olan@erp.local')
