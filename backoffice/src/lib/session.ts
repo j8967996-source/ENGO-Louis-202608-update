@@ -1,14 +1,8 @@
-// 算出「從現在到 PHT 23:59:59」還剩幾秒, 至少 60 秒
-// 用在 cookie maxAge: 隔天 0 點 cookie 自然過期, 強制使用者重新登入
-export function secondsUntilEndOfPhtDay(): number {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Manila",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date());
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
-  const elapsed = get("hour") * 3600 + get("minute") * 60 + get("second");
-  return Math.max(60, 86400 - elapsed);
-}
+// 閒置 3 小時自動登出 (idle timeout, 不是絕對時間)
+// Cookie maxAge 在每次 supabase token refresh (~每小時) 都會被 middleware 重設,
+// 連續活動 → cookie 持續 rolling 永不過期; 閒置 3h+ → cookie 過期, 下次 request 會被 middleware 導去 /login
+export const SESSION_IDLE_SECONDS = 3 * 60 * 60;
+
+// Acumatica session cookie 的名字 (login route 存進去, logout route 拿出來去 ERP /logout, 之後 ERP 過帳的 route 也從這讀)
+// httpOnly: true → 前端 JS 讀不到, XSS 偷不走 ERP session
+export const ACU_SESSION_COOKIE = "acu-session";

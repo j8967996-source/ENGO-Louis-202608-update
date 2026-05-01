@@ -1,6 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { secondsUntilEndOfPhtDay } from "@/lib/session";
+import { SESSION_IDLE_SECONDS } from "@/lib/session";
 
 export async function updateSession(request: NextRequest) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -23,13 +23,16 @@ export async function updateSession(request: NextRequest) {
           request.cookies.set(name, value)
         );
         supabaseResponse = NextResponse.next({ request });
-        // Supabase refresh 預設 maxAge 是 refresh_token 壽命 (~30 天)
-        // 我們強制改成「到 PHT 當天 23:59:59」, 隔天 0 點 cookie 過期 → 強制重登
-        const cap = secondsUntilEndOfPhtDay();
+        // Supabase refresh 預設 maxAge 是 refresh_token 壽命 (~30 天), 太久 → cap 到 3h
+        // 用 Math.min 不是強制覆寫: 如果 Supabase 在刪 cookie (maxAge 0/負), 要保留刪除意圖
+        // 連續活動 → 每次 refresh 重設成 3h, 永不過期; 閒置 3h+ → 自動失效
         cookiesToSet.forEach(({ name, value, options }) => {
           const capped = {
             ...options,
-            maxAge: options?.maxAge != null ? Math.min(options.maxAge, cap) : cap,
+            maxAge:
+              options?.maxAge != null
+                ? Math.min(options.maxAge, SESSION_IDLE_SECONDS)
+                : SESSION_IDLE_SECONDS,
           };
           supabaseResponse.cookies.set(name, value, capped);
         });

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
-import { secondsUntilEndOfPhtDay } from "@/lib/session";
+import { SESSION_IDLE_SECONDS, ACU_SESSION_COOKIE } from "@/lib/session";
 
 export async function POST(request: NextRequest) {
   try {
@@ -67,9 +67,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Extract Acumatica session cookies for logout
+    // 保留 Acumatica session cookie, 之後過帳/查單據時 server-side 從 httpOnly cookie 撈出來用
+    // (對齊 HHG-ERPEXT 的 acuSession pattern)
     const acuCookies = acuRes.headers.getSetCookie?.() || [];
-    const acuSessionCookie = acuCookies.join("; ");
+    const acuSessionCookie = acuCookies.map((c) => c.split(";")[0]).join("; ");
 
     // Step 3: Create/sign-in Supabase Auth session
     const email = `${username.toLowerCase()}@erp.local`;
@@ -154,25 +155,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Step 4: Logout from Acumatica (we only needed to verify credentials)
-    try {
-      await fetch(`${acuBaseUrl}/entity/auth/logout`, {
-        method: "POST",
-        headers: { Cookie: acuSessionCookie },
-      });
-    } catch {
-      // Non-critical
-    }
+    // (移除舊版「立即 logout Acumatica」邏輯: 浪費 0.5-2s RTT, 而且把之後要打 ERP 用的 session 直接砸掉)
+    // Acumatica session cookie 改寫進下面的 acu-session httpOnly cookie 保留, /api/auth/logout 才會清掉
 
-    // Step 5: Set Supabase auth cookies (must match @supabase/ssr format)
+    // Step 4: Set Supabase auth cookies (must match @supabase/ssr format)
     const projectRef = (process.env.NEXT_PUBLIC_SUPABASE_URL || "")
       .replace("https://", "")
       .split(".")[0];
     const cookieName = `sb-${projectRef}-auth-token`;
 
-    // Cookie 活到當天 PHT 23:59:59 結束 (隔天才需要重登)
-    // Supabase access_token 過期時 middleware 會用 refresh_token 自動延展
-    const cookieMaxAge = secondsUntilEndOfPhtDay();
+    // 閒置 3h rolling: middleware 每次 token refresh 會把 cookie maxAge 重設成 SESSION_IDLE_SECONDS,
+    // 連續活動 → 永不過期; 閒置 3h+ → 自動失效
+    const cookieMaxAge = SESSION_IDLE_SECONDS;
 
     // Supabase SSR stores the session as a JSON-encoded cookie
     // For large tokens it chunks them: sb-xxx-auth-token.0, sb-xxx-auth-token.1, etc.
@@ -218,6 +212,20 @@ export async function POST(request: NextRequest) {
           maxAge: cookieMaxAge,
           path: "/",
         });
+      });
+    }
+
+    // Step 5: 把 Acumatica session cookie 存到 httpOnly cookie
+    // - httpOnly: 前端 JS 讀不到, XSS 偷不走 ERP session
+    // - sameSite: strict: CSRF 防護 (登入 cookie 是 lax 因為要支援 OAuth callback, 但 ERP session 不需要跨站, 用 strict 更嚴)
+    // - 之後在 /api/erp/* server-side route 用 req.cookies.get(ACU_SESSION_COOKIE) 撈出來打 Acumatica
+    if (acuSessionCookie) {
+      response.cookies.set(ACU_SESSION_COOKIE, acuSessionCookie, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "strict",
+        maxAge: cookieMaxAge,
+        path: "/",
       });
     }
 
