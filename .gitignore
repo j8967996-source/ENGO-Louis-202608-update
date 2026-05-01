@@ -2,4 +2,6 @@ node_modules/
 .env
 .vercel
 
-.vercel
+# macOS
+.DS_Store
+**/.DS_Store
