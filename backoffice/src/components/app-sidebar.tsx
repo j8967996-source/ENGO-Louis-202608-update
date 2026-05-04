@@ -5,16 +5,18 @@ import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { formatDateTime } from "@/lib/utils";
 import {
-  CalendarDays, BookOpen, Users, Map,
-  Compass, UserCheck, Package, Tag, CreditCard, Code2, UserCog,
-  MessageSquare, Bot, Database, Waves, ChevronLeft,
+  CalendarDays, BookOpen, Users, Map, ScanLine,
+  Compass, UserCheck, Package, Tag, CreditCard, UserCog, Layers,
+  MessageSquare, Bot, Database, Waves, ChevronLeft, Receipt,
 } from "lucide-react";
 import { useSidebar } from "./sidebar-context";
 
 const transactionItems = [
-  { title: "Calendar",  href: "/",         icon: CalendarDays },
-  { title: "Bookings",  href: "/bookings",  icon: BookOpen },
-  { title: "Groups",    href: "/groups",    icon: Users },
+  { title: "Calendar",        href: "/",               icon: CalendarDays },
+  { title: "Bookings",        href: "/bookings",        icon: BookOpen },
+  { title: "Groups",          href: "/groups",          icon: Users },
+  { title: "Bills",           href: "/bills",           icon: Receipt },
+  { title: "Reconciliation",  href: "/reconciliation",  icon: ScanLine },
 ];
 
 const masterItems = [
@@ -23,6 +25,8 @@ const masterItems = [
   { title: "Service Items",      href: "/masters/service-items",      icon: Package },
   { title: "Pricing",            href: "/masters/pricing",            icon: Tag },
   { title: "Transaction Codes",  href: "/masters/transaction-codes",  icon: CreditCard },
+  { title: "Vendors",            href: "/masters/vendors",            icon: Map },
+  { title: "Cost Types",         href: "/masters/cost-types",         icon: Layers },
   { title: "Users",              href: "/masters/users",              icon: UserCog },
 ];
 
@@ -58,7 +62,7 @@ export function AppSidebar({ username }: { username: string }) {
   const pathname = usePathname();
   const router = useRouter();
   const supabase = createClient();
-  const { collapsed, toggle, close } = useSidebar();
+  const { collapsed, close } = useSidebar();
 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -169,7 +173,7 @@ export function AppSidebar({ username }: { username: string }) {
   }
 
   return (
-    <aside className={`fixed inset-y-0 left-0 z-50 flex w-[260px] flex-col bg-[#74a2b4] transition-transform duration-300 ${collapsed ? "-translate-x-full" : "translate-x-0"}`}>
+    <aside suppressHydrationWarning className={`fixed inset-y-0 left-0 z-50 flex w-[260px] flex-col bg-[#74a2b4] transition-transform duration-300 ${collapsed ? "-translate-x-full" : "translate-x-0"}`}>
       {/* Logo + Notification Bell */}
       <div className="flex h-[60px] items-center justify-between border-b border-white/20 px-5">
         <div className="flex items-center gap-3">
@@ -185,6 +189,7 @@ export function AppSidebar({ username }: { username: string }) {
         <div className="flex items-center gap-1">
         <div className="relative">
           <button
+            suppressHydrationWarning
             onClick={() => setShowNotifications(!showNotifications)}
             className="relative rounded-md p-1.5 text-white/70 transition-colors hover:bg-white/15 hover:text-white"
           >
@@ -259,6 +264,7 @@ export function AppSidebar({ username }: { username: string }) {
         </div>
           {/* Collapse arrow */}
           <button
+            suppressHydrationWarning
             onClick={close}
             className="rounded-md p-1.5 text-white/70 hover:bg-white/15 hover:text-white transition-colors"
             title="收合側邊欄"
@@ -285,6 +291,7 @@ export function AppSidebar({ username }: { username: string }) {
             <span className="text-xs text-white/80">{username}</span>
           </div>
           <button
+            suppressHydrationWarning
             onClick={handleLogout}
             className="rounded px-2 py-1 text-xs text-white/70 transition-colors hover:bg-white/15 hover:text-white/70"
           >

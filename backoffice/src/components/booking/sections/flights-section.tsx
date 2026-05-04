@@ -66,7 +66,7 @@ function FlightFormFields({ form, setForm, label }: { form: FlightForm; setForm:
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
           <Label className="text-xs">From *</Label>
-          <Select value={form.from || undefined} onValueChange={(v) => v && setForm({ ...form, from: v })}>
+          <Select value={form.from} onValueChange={(v) => v && setForm({ ...form, from: v })}>
             <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
             <SelectContent>
               {AIRPORTS.map((code) => <SelectItem key={code} value={code}>{code}</SelectItem>)}
@@ -75,7 +75,7 @@ function FlightFormFields({ form, setForm, label }: { form: FlightForm; setForm:
         </div>
         <div className="space-y-1">
           <Label className="text-xs">To *</Label>
-          <Select value={form.to || undefined} onValueChange={(v) => v && setForm({ ...form, to: v })}>
+          <Select value={form.to} onValueChange={(v) => v && setForm({ ...form, to: v })}>
             <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
             <SelectContent>
               {AIRPORTS.map((code) => <SelectItem key={code} value={code}>{code}</SelectItem>)}

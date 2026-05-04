@@ -1,0 +1,409 @@
+"use client";
+
+import * as XLSX from "xlsx";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { createClient } from "@/lib/supabase/client";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
+import { DatePicker } from "@/components/ui/date-picker";
+import { toast } from "sonner";
+
+interface RemittanceLine {
+  id: string;
+  booking_id: string;
+  type: string;
+  amount: number;
+  status: string;
+  reference_number: string | null;
+  description: string | null;
+  created_at: string;
+  payment_date: string | null;
+  bookings: { booking_number: string; start_date: string; end_date: string } | null;
+  transaction_codes: { code: string; name: string; type: string; debit_account: string | null; debit_subaccount: string | null; credit_account: string | null; credit_subaccount: string | null } | null;
+}
+
+export function SalesRemittanceTab() {
+  const supabase = createClient();
+  const [lines, setLines] = useState<RemittanceLine[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Filters
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [bookingNo, setBookingNo] = useState("");
+  const [txType, setTxType] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("on_hold");
+
+  // Excel & matching
+  const [excelRows, setExcelRows] = useState<Record<string, unknown>[]>([]);
+  const [excelFileName, setExcelFileName] = useState("");
+  const [_matchedIds, setMatchedIds] = useState<Set<string>>(new Set());
+  const [unmatchedIds, setUnmatchedIds] = useState<Set<string>>(new Set());
+  const [checking, setChecking] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    const { data } = await supabase
+      .from("folio_lines")
+      .select("id, booking_id, type, amount, status, reference_number, description, created_at, payment_date, bookings(booking_number, start_date, end_date), transaction_codes(code, name, type, debit_account, debit_subaccount, credit_account, credit_subaccount)")
+      .in("type", ["payment", "refund"])
+      .order("created_at", { ascending: false });
+
+    setLines((data as unknown as RemittanceLine[]) || []);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => { fetchData(); }, [fetchData]);
+
+  function applyFilters(data: RemittanceLine[]) {
+    return data.filter((l) => {
+      const dateKey = l.payment_date || l.created_at.slice(0, 10);
+      if (startDate && dateKey < startDate) return false;
+      if (endDate && dateKey > endDate) return false;
+      if (bookingNo && !l.bookings?.booking_number.toLowerCase().includes(bookingNo.toLowerCase())) return false;
+      if (txType !== "all") {
+        if (txType === "refund") {
+          if (l.type !== "refund" && l.transaction_codes?.type !== "refund") return false;
+        } else {
+          if (l.transaction_codes?.type !== txType) return false;
+        }
+      }
+      if (statusFilter !== "all" && l.status !== statusFilter) return false;
+      return true;
+    });
+  }
+
+  const filtered = applyFilters(lines);
+  const total = filtered.reduce((sum, l) => sum + Math.abs(Number(l.amount)), 0);
+
+  async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: "array" });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+
+      // Get raw rows to handle metadata rows at top of bank statement
+      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 }) as unknown[][];
+
+      // Find the actual header row (contains both "存" and "對方銀行")
+      let headerIdx = -1;
+      for (let i = 0; i < rawRows.length; i++) {
+        const row = rawRows[i].map((c) => String(c ?? ""));
+        if (row.some((c) => c.includes("對方銀行")) && row.some((c) => c === "存")) {
+          headerIdx = i;
+          break;
+        }
+      }
+
+      if (headerIdx === -1) {
+        toast.error("找不到表頭列，請確認 Excel 內有「存」及「對方銀行代碼/帳號」欄位");
+        return;
+      }
+
+      const headers = rawRows[headerIdx].map((c) => String(c ?? ""));
+      const dataRows = rawRows.slice(headerIdx + 1)
+        .filter((row) => row.some((c) => c !== undefined && c !== ""))
+        .map((row) => {
+          const obj: Record<string, unknown> = {};
+          headers.forEach((h, i) => { obj[h] = row[i]; });
+          return obj;
+        });
+
+      setExcelRows(dataRows);
+      setExcelFileName(file.name);
+      setMatchedIds(new Set());
+      setUnmatchedIds(new Set());
+      toast.success(`Loaded ${dataRows.length} rows from ${file.name}`);
+    } catch {
+      toast.error("Failed to read Excel file");
+    }
+    e.target.value = "";
+  }
+
+  async function handleCheck() {
+    if (excelRows.length === 0) { toast.error("Please upload Excel file first"); return; }
+    setChecking(true);
+
+    const newMatched = new Set<string>();
+    const newUnmatched = new Set<string>();
+    const usedExcelIndices = new Set<number>();
+    const onHoldLines = lines.filter((l) => l.status === "on_hold" && l.type !== "refund");
+
+    for (const line of onHoldLines) {
+      const ref = line.reference_number;
+      const amt = Math.abs(Number(line.amount));
+
+      let matchedIdx = -1;
+      for (let i = 0; i < excelRows.length; i++) {
+        if (usedExcelIndices.has(i)) continue; // 已被其他 line 認領，跳過
+        const row = excelRows[i];
+        const bankKey = Object.keys(row).find((k) => k.includes("對方銀行") || k.includes("帳號"));
+        const depositKey = Object.keys(row).find((k) => k === "存" || k.includes("存入") || k.includes("貸方"));
+        if (!bankKey || !depositKey) continue;
+        const rawBank = String(row[bankKey] ?? "");
+        const accPart = rawBank.includes("/") ? rawBank.split("/").pop()! : rawBank;
+        const last5 = accPart.replace(/\s/g, "").slice(-5);
+        const rawDeposit = row[depositKey];
+        const deposit = typeof rawDeposit === "number"
+          ? rawDeposit
+          : Number(String(rawDeposit ?? "0").replace(/,/g, ""));
+        if (ref && last5 === ref && Math.abs(deposit - amt) < 1) {
+          matchedIdx = i;
+          break;
+        }
+      }
+
+      if (matchedIdx !== -1) {
+        usedExcelIndices.add(matchedIdx); // 標記為已使用
+        newMatched.add(line.id);
+      } else {
+        newUnmatched.add(line.id);
+      }
+    }
+
+    setMatchedIds(newMatched);
+    setUnmatchedIds(newUnmatched);
+
+    if (newMatched.size > 0) {
+      const { error } = await supabase
+        .from("folio_lines")
+        .update({ status: "posted", posted_at: new Date().toISOString() })
+        .in("id", [...newMatched]);
+      if (error) { toast.error(error.message); }
+      else {
+        // Situation B: batch GL entry
+        const matchedLines = onHoldLines.filter((l) => newMatched.has(l.id));
+        const paymentDates = matchedLines
+          .map((l) => l.payment_date || l.created_at.slice(0, 10))
+          .sort();
+        const earliestDate = paymentDates[0];
+        const latestDate = paymentDates[paymentDates.length - 1];
+        const description = earliestDate === latestDate
+          ? `${earliestDate} Remittance`
+          : `${earliestDate} to ${latestDate} Remittance`;
+
+        const { data: glData } = await supabase
+          .from("gl_entries")
+          .insert({
+            module: "GL",
+            branch: "ENGO",
+            date: latestDate,
+            description,
+            approval_type: "General",
+            source: "batch",
+            status: "pending",
+          })
+          .select("id")
+          .single();
+
+        if (glData) {
+          const glLines = matchedLines.flatMap((line) => {
+            const payDate = line.payment_date || line.created_at.slice(0, 10);
+            const bookingNo = line.bookings?.booking_number || "";
+            const txDesc = `${bookingNo} ${payDate} ${line.transaction_codes?.name || ""}`;
+            const amount = Math.abs(Number(line.amount));
+            return [
+              {
+                gl_id: glData.id,
+                branch: "ENGO",
+                account: line.transaction_codes?.debit_account || "",
+                sub_account: line.transaction_codes?.debit_subaccount || "",
+                debit_amount: amount,
+                credit_amount: null,
+                transaction_desc: txDesc,
+                folio_line_id: line.id,
+              },
+              {
+                gl_id: glData.id,
+                branch: "ENGO",
+                account: line.transaction_codes?.credit_account || "",
+                sub_account: line.transaction_codes?.credit_subaccount || "",
+                debit_amount: null,
+                credit_amount: amount,
+                transaction_desc: txDesc,
+                folio_line_id: line.id,
+              },
+            ];
+          });
+          await supabase.from("gl_entry_lines").insert(glLines);
+
+          // Push batch GL to Acumatica ERP
+          const erpRes = await fetch("/api/erp/gl", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              date: latestDate,
+              description,
+              lines: glLines.map((l) => ({
+                account: l.account,
+                sub_account: l.sub_account,
+                debit_amount: l.debit_amount,
+                credit_amount: l.credit_amount,
+                transaction_desc: l.transaction_desc,
+              })),
+            }),
+          });
+          const erpData = await erpRes.json();
+          if (!erpData.success) {
+            toast.warning(`${newMatched.size} matched & posted — ERP sync failed: ${erpData.error}`);
+          } else {
+            toast.success(`${newMatched.size} matched & posted & synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}. ${newUnmatched.size} unmatched — please review manually.`);
+          }
+        } else {
+          toast.success(`${newMatched.size} matched & posted. ${newUnmatched.size} unmatched — please review manually.`);
+        }
+        fetchData();
+      }
+    } else {
+      toast.info(`No matches found. ${onHoldLines.length} item(s) need manual review.`);
+    }
+    setChecking(false);
+  }
+
+
+  function typeLabel(line: RemittanceLine) {
+    const txType = line.transaction_codes?.type;
+    if (txType === "remittance-prepay") return "Remittance-prepay";
+    if (txType === "remittance-final") return "Remittance-final";
+    if (txType === "refund" || line.type === "refund") return "Refund";
+    return "Payment";
+  }
+
+  return (
+    <div className="space-y-4 mt-4">
+      {/* Filters + actions */}
+      <div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1">
+            <Label className="text-xs">Start Date</Label>
+            <DatePicker value={startDate} onChange={setStartDate} />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">End Date</Label>
+            <DatePicker value={endDate} onChange={setEndDate} />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">Booking No.</Label>
+            <Input className="w-36" value={bookingNo} onChange={(e) => setBookingNo(e.target.value)} placeholder="Search..." />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">Transaction Code</Label>
+            <Select value={txType} onValueChange={(v) => setTxType(v ?? "all")}>
+              <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All</SelectItem>
+                <SelectItem value="remittance-prepay">Remittance-prepay</SelectItem>
+                <SelectItem value="remittance-final">Remittance-final</SelectItem>
+                <SelectItem value="refund">Refund</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">Status</Label>
+            <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v ?? "all")}>
+              <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All</SelectItem>
+                <SelectItem value="on_hold">On hold</SelectItem>
+                <SelectItem value="posted">Posted</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {txType !== "refund" && (
+            <div className="ml-auto flex gap-2 items-end pb-0.5">
+              <input ref={fileInputRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={handleUpload} />
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="rounded-md border border-[#d1d5db] px-3 py-1.5 text-xs font-medium hover:bg-[#f3f4f6]"
+              >
+                ↑ Upload File{excelFileName ? ` (${excelFileName})` : ""}
+              </button>
+              <button
+                onClick={handleCheck}
+                disabled={checking || excelRows.length === 0}
+                className="rounded-md bg-[#74a2b4] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#628d9e] disabled:opacity-50"
+              >
+                {checking ? "Checking..." : "Check"}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Table */}
+      <div className="rounded-xl border border-[#e5e7eb] bg-white shadow-sm overflow-hidden">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-5" />
+              <TableHead>Booking No.</TableHead>
+              <TableHead>Date</TableHead>
+              <TableHead>Transaction Code</TableHead>
+              <TableHead className="text-right">Amount</TableHead>
+              <TableHead>Payment Ref</TableHead>
+              <TableHead>Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {loading ? (
+              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-6">Loading...</TableCell></TableRow>
+            ) : filtered.length === 0 ? (
+              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-6">No records</TableCell></TableRow>
+            ) : filtered.map((line) => {
+              const isUnmatched = unmatchedIds.has(line.id);
+              return (
+                <TableRow key={line.id} className={isUnmatched ? "bg-red-50" : ""}>
+                  <TableCell>
+                    {isUnmatched && (
+                      <span className="inline-block h-2 w-2 rounded-full bg-red-500" title="Unmatched — manual review required" />
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <a href={`/bookings/${line.booking_id}`} className="text-[#74a2b4] hover:underline text-sm font-medium">
+                      {line.bookings?.booking_number || "-"}
+                    </a>
+                  </TableCell>
+                  <TableCell className="text-sm">{line.payment_date || line.created_at.slice(0, 10)}</TableCell>
+                  <TableCell className="text-sm">{typeLabel(line)}</TableCell>
+                  <TableCell className="text-right text-sm font-medium">
+                    {Math.abs(Number(line.amount)).toLocaleString()}
+                  </TableCell>
+                  <TableCell className="text-sm font-mono">{line.reference_number || "-"}</TableCell>
+                  <TableCell>
+                    <Badge
+                      className={`text-[10px] ${
+                        line.status === "posted"
+                          ? "bg-green-100 text-green-700 border-green-200"
+                          : "bg-amber-100 text-amber-700 border-amber-200"
+                      }`}
+                    >
+                      {line.status === "on_hold" ? "On hold" : line.status}
+                    </Badge>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+          <tfoot>
+            <tr className="border-t border-[#e5e7eb] bg-[#f9fafb]">
+              <td colSpan={4} className="p-2 text-xs text-[#6b7280]">{filtered.length} records</td>
+              <td className="p-2 text-right text-sm font-semibold">{total.toLocaleString()}</td>
+              <td colSpan={2} />
+            </tr>
+          </tfoot>
+        </Table>
+      </div>
+    </div>
+  );
+}

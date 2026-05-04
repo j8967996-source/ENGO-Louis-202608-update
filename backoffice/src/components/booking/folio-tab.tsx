@@ -6,9 +6,10 @@ import { createClient } from "@/lib/supabase/client";
 import { formatDateTime } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Badge } from "@/components/ui/badge";
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Select, SelectContent, SelectItem, SelectTrigger,
 } from "@/components/ui/select";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
@@ -27,7 +28,8 @@ interface FolioLine {
   posted_by: string | null;
   posted_at: string | null;
   created_at: string;
-  transaction_codes: { code: string; name: string; type: string } | null;
+  payment_date: string | null;
+  transaction_codes: { code: string; name: string; type: string; debit_account: string | null; debit_subaccount: string | null; credit_account: string | null; credit_subaccount: string | null } | null;
   sales_remittances: { remittance_number: string } | null;
 }
 
@@ -38,18 +40,13 @@ interface TransactionCode {
   type: string;
 }
 
-interface Remittance {
-  id: string;
-  remittance_number: string;
-}
 
 type ModalType = "payment" | "revenue" | "refund" | "discount" | null;
 
-export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefresh: () => void }) {
+export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingData; onRefresh: () => void }) {
   const supabase = createClient();
   const [lines, setLines] = useState<FolioLine[]>([]);
   const [txCodes, setTxCodes] = useState<TransactionCode[]>([]);
-  const [remittances, setRemittances] = useState<Remittance[]>([]);
   const [modalType, setModalType] = useState<ModalType>(null);
   const [saving, setSaving] = useState(false);
   const [activePax, setActivePax] = useState(0);
@@ -60,6 +57,9 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
   const [modalKey, setModalKey] = useState(0);
   // 報價表 (緩存避免重複查): 第一次 mount 時撈一次, auto-insert 跟 openModal 都用這份
   const [priceTier, setPriceTier] = useState<{ unit_price: number } | null>(null);
+  const [reversingLine, setReversingLine] = useState<FolioLine | null>(null);
+  const [reversing, setReversing] = useState(false);
+  const [revenueRecognized, setRevenueRecognized] = useState(false);
 
   // Form state
   const [form, setForm] = useState({
@@ -69,12 +69,13 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
     reference_number: "",
     description: "",
     reason: "",
+    payment_date: "",
   });
 
   const fetchFolio = useCallback(async () => {
     const { data } = await supabase
       .from("folio_lines")
-      .select("*, transaction_code_id, remittance_id, transaction_codes(code, name, type), sales_remittances(remittance_number)")
+      .select("*, transaction_code_id, remittance_id, transaction_codes(code, name, type, debit_account, debit_subaccount, credit_account, credit_subaccount), sales_remittances(remittance_number)")
       .eq("booking_id", booking.id)
       .order("created_at", { ascending: false });
     setLines((data as unknown as FolioLine[]) || []);
@@ -84,7 +85,7 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
   useEffect(() => {
     // 並行撈所有初始資料 (取代原本各跑各的 .then)
     (async () => {
-      const [folioP, txP, remP, guestP, priceP] = await Promise.all([
+      const [, txP, remP, guestP, priceP] = await Promise.all([
         // folio: fetchFolio 自己會 setLines + setFetchDone
         fetchFolio(),
         supabase.from("transaction_codes").select("id, code, name, type").eq("active", true).order("code"),
@@ -105,12 +106,14 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
       setRemittances(remP.data || []);
       const pax = guestP.data?.length || 0;
       setActivePax(pax);
-      // 從拉到的價格挑符合人數的那一筆
       const matchingPrice = (priceP.data || []).find((p: any) =>
         (p.tier_min ?? 0) <= pax && (p.tier_max == null || p.tier_max >= pax)
       ) || (priceP.data || [])[0];
       if (matchingPrice) setPriceTier(matchingPrice);
     })();
+
+    supabase.from("gl_entries").select("id").like("description", `%${booking.booking_number}%Revenue%`).limit(1)
+      .then(({ data }) => setRevenueRecognized((data?.length ?? 0) > 0));
 
     // Realtime: auto-refresh when folio_lines change (e.g. from ItemsSection)
     const channel = supabase
@@ -154,7 +157,7 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
   }, [fetchDone, activePax, txCodes.length, priceTier]);
 
   function resetForm() {
-    setForm({ transaction_code_id: "", remittance_id: "", amount: "", reference_number: "", description: "", reason: "" });
+    setForm({ transaction_code_id: "", remittance_id: "", amount: "", reference_number: "", description: "", reason: "", payment_date: new Date().toISOString().slice(0, 10) });
     setSuggestedHint(null);
   }
 
@@ -164,6 +167,17 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
     setModalKey((k) => k + 1);
     setModalType(type);
 
+    // Pre-select transaction code based on modal type
+    if (type === "revenue" || type === "discount") {
+      const defaultCode = txCodes.find((c) => c.type === "revenue");
+      if (defaultCode) setForm((p) => ({ ...p, transaction_code_id: defaultCode.id }));
+    }
+    if (type === "refund") {
+      const defaultCode = txCodes.find((c) => c.type === "refund");
+      if (defaultCode) setForm((p) => ({ ...p, transaction_code_id: defaultCode.id }));
+    }
+
+    // 用 mount 時 cache 的 priceTier, 不再重撈
     if (type === "revenue" && priceTier && activePax > 0) {
       const unitPrice = priceTier.unit_price;
       const total = unitPrice * activePax;
@@ -181,6 +195,10 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
     if (!form.transaction_code_id) {
       toast.error("Please select a transaction code"); return;
     }
+    if (modalType === "payment" && form.reference_number?.includes("28553")) {
+      toast.error("Reference No. cannot contain '28553'");
+      return;
+    }
     setSaving(true);
 
     const amount = parseFloat(form.amount);
@@ -191,16 +209,21 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
     if (modalType === "revenue" && form.reason) {
       description = `[REVENUE: ${form.reason}]${form.description ? ` ${form.description}` : ""}`;
     }
+    if (modalType === "discount" && form.reason) {
+      description = `[DISCOUNT: ${form.reason}]${form.description ? ` ${form.description}` : ""}`;
+    }
 
+    const isPaymentOrRefund = modalType === "payment" || modalType === "refund";
     const payload = {
       type: modalType === "refund" ? "refund" : modalType === "discount" ? "revenue" : modalType!,
       amount: (modalType === "refund" || modalType === "discount") ? -Math.abs(amount) : amount,
-      status: "posted",
-      posted_at: new Date().toISOString(),
+      status: isPaymentOrRefund ? "on_hold" : "posted",
+      posted_at: isPaymentOrRefund ? null : new Date().toISOString(),
       transaction_code_id: form.transaction_code_id,
       remittance_id: form.remittance_id || null,
       reference_number: form.reference_number || null,
       description: description || null,
+      payment_date: (modalType === "payment" || modalType === "refund") ? (form.payment_date || null) : null,
     };
 
     let error;
@@ -224,8 +247,216 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
       .from("folio_lines")
       .update({ status: "posted", posted_at: new Date().toISOString() })
       .eq("id", line.id);
-    if (error) toast.error(error.message);
-    else { toast.success("Posted"); fetchFolio(); }
+    if (error) { toast.error(error.message); return; }
+
+    // Payment confirmed (remittance) → create GL entry (Situation A: individual confirm)
+    if (line.type === "payment") {
+      const paymentDate = line.payment_date || new Date().toISOString().slice(0, 10);
+      const txName = line.transaction_codes?.name || "";
+      const description = `${booking.booking_number} ${paymentDate} Remittance`;
+      const txDesc = `${booking.booking_number} ${paymentDate} ${txName}`;
+      const amount = Math.abs(Number(line.amount));
+
+      const { data: glData, error: glError } = await supabase
+        .from("gl_entries")
+        .insert({
+          module: "GL",
+          branch: "ENGO",
+          date: paymentDate,
+          description,
+          approval_type: "General",
+          source: "individual",
+          status: "pending",
+        })
+        .select("id")
+        .single();
+
+      if (glError) {
+        toast.error(`Posted but GL creation failed: ${glError.message}`);
+      } else if (glData) {
+        const glLines = [
+          {
+            gl_id: glData.id,
+            branch: "ENGO",
+            account: line.transaction_codes?.debit_account || "",
+            sub_account: line.transaction_codes?.debit_subaccount || "",
+            debit_amount: amount,
+            credit_amount: null,
+            transaction_desc: txDesc,
+            folio_line_id: line.id,
+          },
+          {
+            gl_id: glData.id,
+            branch: "ENGO",
+            account: line.transaction_codes?.credit_account || "",
+            sub_account: line.transaction_codes?.credit_subaccount || "",
+            debit_amount: null,
+            credit_amount: amount,
+            transaction_desc: txDesc,
+            folio_line_id: line.id,
+          },
+        ];
+        await supabase.from("gl_entry_lines").insert(glLines);
+
+        // Push to Acumatica ERP
+        const erpRes = await fetch("/api/erp/gl", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            date: paymentDate,
+            description,
+            lines: glLines.map((l) => ({
+              account: l.account,
+              sub_account: l.sub_account,
+              debit_amount: l.debit_amount,
+              credit_amount: l.credit_amount,
+              transaction_desc: l.transaction_desc,
+            })),
+          }),
+        });
+        const erpData = await erpRes.json();
+        if (!erpData.success) {
+          toast.warning(`Posted — ERP sync failed: ${erpData.error}`);
+        } else {
+          toast.success(`Posted & synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
+        }
+      }
+    }
+
+    // Refund confirmed → create accounts payable record + push to ERP
+    if (line.type === "refund") {
+      const cleanDescription = (line.description || "").replace(/^\[REFUND Reason: [^\]]*\]\s*/, "");
+      const combined = [booking.booking_number, line.reference_number, cleanDescription].filter(Boolean).join(" ").trim();
+      const billDescription = combined || `Cancel Refund ${booking.booking_number}`;
+      const lineDescription = billDescription;
+      const unitCost = Math.abs(Number(line.amount));
+      const today = new Date().toISOString().slice(0, 10);
+
+      const { data: apData, error: apError } = await supabase
+        .from("accounts_payable")
+        .insert({
+          type: "Bill",
+          vendor: "ENGO-GROUP",
+          date: today,
+          vendor_ref: "Refund",
+          description: billDescription,
+          request_category: "El Nido Go & VIP",
+          payment_or_liquidation: "Payment Request",
+          booking_id: booking.id,
+          folio_line_id: line.id,
+          status: "pending",
+        })
+        .select("id")
+        .single();
+
+      if (apError) {
+        toast.error(`Posted but AP creation failed: ${apError.message}`);
+      } else if (apData) {
+        const apLine = {
+          ap_id: apData.id,
+          branch: "ENGO",
+          transaction_desc: lineDescription,
+          account: "20500",
+          sub_account: "000000000",
+          quantity: 1,
+          unit_cost: unitCost,
+          amount: unitCost,
+          financial_branch: "ENGO",
+          cash_account: "ENL-TWD-E",
+        };
+        await supabase.from("accounts_payable_lines").insert(apLine);
+
+        // Push to Acumatica ERP
+        const erpRes = await fetch("/api/erp/ap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            vendor: "ENGO-GROUP",
+            vendor_ref: "Refund",
+            date: today,
+            description: billDescription,
+            financial_branch: "ENGO",
+            cash_account: "ENL-TWD-E",
+            lines: [{
+              account: apLine.account,
+              sub_account: apLine.sub_account,
+              quantity: apLine.quantity,
+              unit_cost: apLine.unit_cost,
+              amount: apLine.amount,
+              transaction_desc: apLine.transaction_desc,
+            }],
+          }),
+        });
+        const erpData = await erpRes.json();
+        if (!erpData.success) {
+          toast.warning(`Posted — ERP sync failed: ${erpData.error}`);
+        } else {
+          toast.success(`Posted & synced to ERP${erpData.refNbr ? ` (${erpData.refNbr})` : ""}`);
+        }
+      }
+    }
+
+    if (line.type !== "payment" && line.type !== "refund") {
+      toast.success("Posted");
+    }
+    fetchFolio();
+  }
+
+  async function handleReverse(line: FolioLine) {
+    setReversing(true);
+    const { error } = await supabase
+      .from("folio_lines")
+      .update({ status: "reversed" })
+      .eq("id", line.id);
+    if (error) { toast.error(error.message); return; }
+
+    // Create reversing GL entry (flip debit/credit to offset original)
+    const paymentDate = line.payment_date || new Date().toISOString().slice(0, 10);
+    const description = `${booking.booking_number} ${paymentDate} Reversal`;
+    const txDesc = `${booking.booking_number} ${paymentDate} Reversal`;
+    const amount = Math.abs(Number(line.amount));
+
+    const { data: glData, error: glError } = await supabase
+      .from("gl_entries")
+      .insert({ module: "GL", branch: "ENGO", date: paymentDate, description, approval_type: "General", source: "individual", status: "pending" })
+      .select("id")
+      .single();
+
+    if (glError) {
+      toast.warning(`Reversed — GL creation failed: ${glError.message}`);
+    } else if (glData) {
+      // Flip: original was Dr debit_account / Cr credit_account → reversal is Dr credit_account / Cr debit_account
+      const glLines = [
+        { gl_id: glData.id, branch: "ENGO", account: line.transaction_codes?.credit_account || "", sub_account: line.transaction_codes?.credit_subaccount || "", debit_amount: amount, credit_amount: null, transaction_desc: txDesc },
+        { gl_id: glData.id, branch: "ENGO", account: line.transaction_codes?.debit_account || "", sub_account: line.transaction_codes?.debit_subaccount || "", debit_amount: null, credit_amount: amount, transaction_desc: txDesc },
+      ];
+      await supabase.from("gl_entry_lines").insert(glLines);
+
+      const erpRes = await fetch("/api/erp/gl", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: paymentDate,
+          description,
+          lines: glLines.map((l) => ({
+            account: l.account,
+            sub_account: l.sub_account,
+            debit_amount: l.debit_amount,
+            credit_amount: l.credit_amount,
+            transaction_desc: l.transaction_desc,
+          })),
+        }),
+      });
+      const erpData = await erpRes.json();
+      if (!erpData.success) {
+        toast.warning(`Reversed — ERP sync failed: ${erpData.error}`);
+      } else {
+        toast.success(`Reversed & synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
+      }
+    }
+    setReversing(false);
+    setReversingLine(null);
+    fetchFolio();
   }
 
   async function handleVoid(line: FolioLine) {
@@ -255,6 +486,7 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
       reference_number: line.reference_number || "",
       description: line.description || "",
       reason: "",
+      payment_date: line.payment_date || new Date().toISOString().slice(0, 10),
     });
     setSuggestedHint(null);
     setModalType(line.type === "refund" ? "refund" : line.type as ModalType);
@@ -308,8 +540,9 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
     .reduce((sum, l) => sum + Number(l.amount), 0);
   const balance = totalRevenue - totalPayment;
 
-  const paymentCodes = txCodes.filter((c) => c.type === "payment");
+  const paymentCodes = txCodes.filter((c) => c.type === "remittance-prepay" || c.type === "remittance-final");
   const revenueCodes = txCodes.filter((c) => c.type === "revenue");
+  const refundCodes = txCodes.filter((c) => c.type === "refund");
 
   function renderLine(line: FolioLine) {
     return (
@@ -318,9 +551,11 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
         className={`flex items-start justify-between rounded-lg border p-3 ${
           line.status === "void"
             ? "border-red-200 bg-red-50/50 opacity-60"
-            : line.status === "pending"
-              ? "border-amber-200 bg-amber-50/50"
-              : "border-[#e5e7eb] bg-white"
+            : line.status === "reversed"
+              ? "border-gray-200 bg-gray-50/50 opacity-60"
+              : line.status === "on_hold" || line.status === "pending"
+                ? "border-amber-200 bg-amber-50/50"
+                : "border-[#e5e7eb] bg-white"
         }`}
       >
         <div className="space-y-1">
@@ -328,12 +563,21 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
             <span className="text-sm font-medium">
               {line.transaction_codes?.code || "N/A"}
             </span>
-            <Badge
-              variant={line.status === "posted" ? "default" : line.status === "pending" ? "outline" : "destructive"}
-              className="text-[10px]"
-            >
-              {line.status}
-            </Badge>
+            {line.status === "on_hold" && (
+              <Badge className="text-[10px] bg-amber-100 text-amber-700 border-amber-300">On hold</Badge>
+            )}
+            {line.status === "pending" && (
+              <Badge variant="outline" className="text-[10px]">pending</Badge>
+            )}
+            {line.status === "posted" && (line.type === "payment" || line.type === "refund") && (
+              <Badge variant="default" className="text-[10px]">posted</Badge>
+            )}
+            {line.status === "reversed" && (
+              <Badge className="text-[10px] bg-gray-100 text-gray-500 border-gray-300">Reversed</Badge>
+            )}
+            {line.status === "void" && (
+              <Badge variant="destructive" className="text-[10px]">void</Badge>
+            )}
             {line.type === "refund" && (
               <Badge variant="destructive" className="text-[10px]">Refund</Badge>
             )}
@@ -342,11 +586,18 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
             )}
           </div>
           <div className="text-xs text-[#6b7280]">
-            {line.transaction_codes?.name}
-            {line.reference_number && <span className="ml-2">Ref: {line.reference_number}</span>}
+            {line.type !== "refund" && line.transaction_codes?.name}
+            {line.reference_number && (
+              <span className={line.type !== "refund" ? "ml-2" : ""}>
+                {line.type === "refund" ? "Refund Name" : "Ref"}: {line.reference_number}
+              </span>
+            )}
           </div>
           {line.description && <div className="text-xs text-[#9ca3af]">{line.description}</div>}
           <div className="text-[10px] text-[#9ca3af]">
+            {(line.type === "payment" || line.type === "refund") && line.payment_date && (
+              <span className="mr-2">Payment Date: {line.payment_date}</span>
+            )}
             {formatDateTime(line.created_at)}
             {line.sales_remittances && <span className="ml-2">SR: {line.sales_remittances.remittance_number}</span>}
           </div>
@@ -356,12 +607,23 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
             <span className={`text-sm font-semibold ${Number(line.amount) < 0 ? "text-red-600" : "text-[#111827]"}`}>
               {Number(line.amount) < 0 ? "-" : ""}{Math.abs(Number(line.amount)).toLocaleString()}
             </span>
-            {line.status !== "void" && (
+            {line.status !== "void" && line.status !== "reversed" &&
+              (line.status !== "posted" || (line.type === "revenue" && !revenueRecognized)) && (
               <button onClick={() => openEdit(line)} className="rounded p-0.5 text-[#9ca3af] hover:text-[#374151] hover:bg-[#f3f4f6]">
                 <Pencil className="h-3 w-3" />
               </button>
             )}
           </div>
+          {line.status === "on_hold" && (
+            <div className="flex gap-1">
+              <button onClick={() => handleConfirmPost(line)} className="rounded bg-green-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-green-700">
+                Confirm
+              </button>
+              <button onClick={() => handleVoid(line)} className="rounded bg-red-500 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-red-600">
+                Void
+              </button>
+            </div>
+          )}
           {line.status === "pending" && (
             <div className="flex gap-1">
               <button onClick={() => handleConfirmPost(line)} className="rounded bg-green-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-green-700">
@@ -372,7 +634,12 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
               </button>
             </div>
           )}
-          {line.status === "posted" && (
+          {line.status === "posted" && line.type === "payment" && !revenueRecognized && (
+            <button onClick={() => setReversingLine(line)} className="rounded px-2 py-0.5 text-[10px] font-medium text-[#9ca3af] hover:text-orange-600 hover:bg-orange-50">
+              Reverse
+            </button>
+          )}
+          {line.status === "posted" && line.type !== "payment" && line.type !== "refund" && (
             <button onClick={() => handleVoid(line)} className="rounded px-2 py-0.5 text-[10px] font-medium text-[#9ca3af] hover:text-red-600 hover:bg-red-50">
               Void
             </button>
@@ -392,18 +659,18 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
       {/* Summary bar */}
       <div className="flex items-center gap-6 rounded-xl border border-[#e5e7eb] bg-white px-5 py-3 shadow-sm shadow-black/[0.03]">
         <div>
-          <div className="text-[11px] font-medium uppercase text-[#9ca3af]">Revenue (Posted)</div>
-          <div className="text-lg font-semibold text-[#111827]">{totalRevenue.toLocaleString()}</div>
+          <div className="text-[11px] font-medium uppercase text-[#9ca3af]">Revenue</div>
+          <div className="text-lg font-semibold text-[#111827] text-center">{totalRevenue.toLocaleString()}</div>
         </div>
         <div className="text-xl text-[#e5e7eb]">-</div>
         <div>
-          <div className="text-[11px] font-medium uppercase text-[#9ca3af]">Payments (Posted)</div>
-          <div className="text-lg font-semibold text-[#111827]">{totalPayment.toLocaleString()}</div>
+          <div className="text-[11px] font-medium uppercase text-[#9ca3af]">Sales Remittance</div>
+          <div className="text-lg font-semibold text-[#111827] text-center">{totalPayment.toLocaleString()}</div>
         </div>
         <div className="text-xl text-[#e5e7eb]">=</div>
         <div>
           <div className="text-[11px] font-medium uppercase text-[#9ca3af]">Balance</div>
-          <div className={`text-lg font-semibold ${balance > 0 ? "text-amber-600" : balance < 0 ? "text-red-600" : "text-green-600"}`}>
+          <div className={`text-lg font-semibold text-center ${balance > 0 ? "text-amber-600" : balance < 0 ? "text-red-600" : "text-green-600"}`}>
             {balance.toLocaleString()}
           </div>
         </div>
@@ -415,17 +682,19 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
         <div className="rounded-xl border border-[#e5e7eb] bg-[#fafafa] shadow-sm shadow-black/[0.03]">
           <div className="flex items-center justify-between border-b border-[#e5e7eb] px-4 py-3">
             <h3 className="text-sm font-semibold text-[#111827]">Revenue</h3>
-            <div className="flex gap-2">
-              <button onClick={handleSyncItems} className="rounded-md border border-[#d1d5db] px-3 py-1 text-xs font-medium text-[#6b7280] hover:bg-[#f3f4f6]">
-                ↑ Sync Items
-              </button>
-              <button onClick={() => openModal("revenue")} className="rounded-md bg-[#74a2b4] px-3 py-1 text-xs font-medium text-white hover:bg-[#628d9e]">
-                + Revenue
-              </button>
-              <button onClick={() => openModal("discount")} className="rounded-md border border-orange-300 px-3 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50">
-                − Discount
-              </button>
-            </div>
+            {booking.status !== "completed" && (
+              <div className="flex gap-2">
+                <button onClick={handleSyncItems} className="rounded-md border border-[#d1d5db] px-3 py-1 text-xs font-medium text-[#6b7280] hover:bg-[#f3f4f6]">
+                  ↑ Sync Items
+                </button>
+                <button onClick={() => openModal("revenue")} className="rounded-md bg-[#74a2b4] px-3 py-1 text-xs font-medium text-white hover:bg-[#628d9e]">
+                  + Revenue
+                </button>
+                <button onClick={() => openModal("discount")} className="rounded-md border border-orange-300 px-3 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50">
+                  + Discount
+                </button>
+              </div>
+            )}
           </div>
           <div className="space-y-2 p-4">
             {revenueLines.length === 0 ? (
@@ -434,18 +703,20 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
           </div>
         </div>
 
-        {/* Right: Payment */}
+        {/* Right: Sales Remittance */}
         <div className="rounded-xl border border-[#e5e7eb] bg-[#fafafa] shadow-sm shadow-black/[0.03]">
           <div className="flex items-center justify-between border-b border-[#e5e7eb] px-4 py-3">
-            <h3 className="text-sm font-semibold text-[#111827]">Payments</h3>
-            <div className="flex gap-2">
-              <button onClick={() => openModal("payment")} className="rounded-md bg-[#74a2b4] px-3 py-1 text-xs font-medium text-white hover:bg-[#628d9e]">
-                + Payment
-              </button>
-              <button onClick={() => openModal("refund")} className="rounded-md border border-red-300 px-3 py-1 text-xs font-medium text-red-600 hover:bg-red-50">
-                + Refund
-              </button>
-            </div>
+            <h3 className="text-sm font-semibold text-[#111827]">Sales Remittance</h3>
+            {booking.status !== "completed" && (
+              <div className="flex gap-2">
+                <button onClick={() => openModal("payment")} className="rounded-md bg-[#74a2b4] px-3 py-1 text-xs font-medium text-white hover:bg-[#628d9e]">
+                  + Remittance
+                </button>
+                <button onClick={() => openModal("refund")} className="rounded-md border border-red-300 px-3 py-1 text-xs font-medium text-red-600 hover:bg-red-50">
+                  + Refund
+                </button>
+              </div>
+            )}
           </div>
           <div className="space-y-2 p-4">
             {paymentLines.length === 0 ? (
@@ -461,25 +732,14 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
           <DialogHeader>
             <DialogTitle>
               {editingLineId
-              ? `Edit ${modalType === "payment" ? "Payment" : modalType === "revenue" ? "Revenue" : modalType === "discount" ? "Discount" : "Refund"}`
-              : modalType === "payment" ? "Add Payment" : modalType === "revenue" ? "Add Revenue" : modalType === "discount" ? "Add Discount" : "Add Refund"}
+              ? `Edit ${modalType === "payment" ? "Remittance" : modalType === "revenue" ? "Revenue" : modalType === "discount" ? "Discount" : "Refund"}`
+              : modalType === "payment" ? "Add Remittance" : modalType === "revenue" ? "Add Revenue" : modalType === "discount" ? "Add Discount" : "Add Refund"}
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3 py-2">
             <div className="space-y-1.5">
-              <Label>Sales Remittance</Label>
-              <Select value={form.remittance_id || undefined} onValueChange={(v) => setForm((p) => ({ ...p, remittance_id: v ?? "" }))}>
-                <SelectTrigger><SelectValue placeholder="Select open remittance..." /></SelectTrigger>
-                <SelectContent>
-                  {remittances.map((r) => (
-                    <SelectItem key={r.id} value={r.id}>{r.remittance_number}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>{modalType === "payment" ? "Payment Method *" : "Revenue Code *"}</Label>
-              <Select value={form.transaction_code_id || undefined} onValueChange={(v) => setForm((p) => ({ ...p, transaction_code_id: v ?? "" }))}>
+              <Label>{modalType === "refund" ? "Payment Type *" : modalType === "payment" ? "Payment Type *" : "Revenue Code *"}</Label>
+              <Select value={form.transaction_code_id} onValueChange={(v) => setForm((p) => ({ ...p, transaction_code_id: v ?? "" }))}>
                 <SelectTrigger>
                   <span data-slot="select-value" className="flex flex-1 text-left text-sm">
                     {form.transaction_code_id
@@ -487,8 +747,8 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
                       : <span className="text-muted-foreground">Select...</span>}
                   </span>
                 </SelectTrigger>
-                <SelectContent>
-                  {(modalType === "payment" ? paymentCodes : revenueCodes).map((c) => (
+                <SelectContent className="min-w-[320px]">
+                  {(modalType === "payment" ? paymentCodes : modalType === "refund" ? refundCodes : revenueCodes).map((c) => (
                     <SelectItem key={c.id} value={c.id}>{c.code} - {c.name}</SelectItem>
                   ))}
                 </SelectContent>
@@ -526,13 +786,19 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
               </div>
             )}
             <div className="space-y-1.5">
-              <Label>Reference No.</Label>
-              <Input value={form.reference_number} onChange={(e) => setForm((p) => ({ ...p, reference_number: e.target.value }))} placeholder="Check #, auth code, etc." />
+              <Label>{modalType === "refund" ? "Refund Name" : "Reference No."}</Label>
+              <Input value={form.reference_number} onChange={(e) => setForm((p) => ({ ...p, reference_number: e.target.value }))} placeholder={modalType === "refund" ? "Refund name" : "Check #, auth code, etc."} />
             </div>
             <div className="space-y-1.5">
-              <Label>Description</Label>
-              <Input value={form.description} onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))} />
+              <Label>{modalType === "refund" ? "Refund Information" : "Description"}</Label>
+              <Input value={form.description} onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))} placeholder={modalType === "refund" ? "Bank information" : ""} />
             </div>
+            {(modalType === "payment" || modalType === "refund") && (
+              <div className="space-y-1.5">
+                <Label>Payment Date</Label>
+                <DatePicker value={form.payment_date} onChange={(v) => setForm((p) => ({ ...p, payment_date: v }))} />
+              </div>
+            )}
           </div>
           <DialogFooter>
             <button onClick={() => setModalType(null)} className="rounded-md border border-[#e5e7eb] px-4 py-2 text-sm hover:bg-[#f3f4f6]">Cancel</button>
@@ -546,6 +812,29 @@ export function FolioTab({ booking, onRefresh }: { booking: BookingData; onRefre
         </DialogContent>
       </Dialog>
 
+      {/* Reverse Confirmation Dialog */}
+      <Dialog open={!!reversingLine} onOpenChange={(open) => { if (!open && !reversing) setReversingLine(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Reverse Payment?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            This will reverse the payment of <span className="font-semibold">{reversingLine ? Math.abs(Number(reversingLine.amount)).toLocaleString() : ""}</span> and create an offsetting GL entry in the ERP. This cannot be undone.
+          </p>
+          <DialogFooter>
+            <button onClick={() => setReversingLine(null)} disabled={reversing} className="rounded-md border border-[#e5e7eb] px-4 py-2 text-sm hover:bg-[#f3f4f6] disabled:opacity-50">
+              Cancel
+            </button>
+            <button
+              onClick={() => reversingLine && handleReverse(reversingLine)}
+              disabled={reversing}
+              className="rounded-md bg-orange-500 px-4 py-2 text-sm font-medium text-white hover:bg-orange-600 disabled:opacity-50"
+            >
+              {reversing ? "Reversing..." : "Confirm Reverse"}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

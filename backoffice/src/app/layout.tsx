@@ -29,9 +29,22 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: `
+          (function() {
+            var _ce = console.error.bind(console);
+            console.error = function() {
+              var msg = arguments[0];
+              if (typeof msg === 'string' && msg.includes('fdprocessedid')) return;
+              _ce.apply(null, arguments);
+            };
+          })();
+        `}} />
+      </head>
+      <body suppressHydrationWarning className="min-h-full flex flex-col">{children}</body>
     </html>
   );
 }

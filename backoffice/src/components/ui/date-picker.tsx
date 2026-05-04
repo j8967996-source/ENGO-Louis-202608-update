@@ -30,6 +30,7 @@ export function DatePicker({ value, onChange, placeholder = "Select date" }: Dat
   return (
     <div ref={ref} className="relative">
       <button
+        suppressHydrationWarning
         type="button"
         onClick={() => setOpen((o) => !o)}
         className="flex h-9 w-full items-center gap-2 rounded-lg border border-input bg-transparent px-3 text-sm text-left hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"

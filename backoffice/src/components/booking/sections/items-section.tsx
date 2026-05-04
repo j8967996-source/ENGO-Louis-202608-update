@@ -160,18 +160,20 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
     setFetchDone(true);
   }, [booking.id]);
 
-  async function handleDragEnd(event: DragEndEvent, dateItems: OrderItem[]) {
+  async function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
+    const activeDate = items.find((i) => i.id === active.id)?.service_date;
+    const overDate = items.find((i) => i.id === over.id)?.service_date;
+    if (!activeDate || activeDate !== overDate) return;
+    const dateItems = items.filter((i) => i.service_date === activeDate);
     const oldIdx = dateItems.findIndex((i) => i.id === active.id);
     const newIdx = dateItems.findIndex((i) => i.id === over.id);
     const reordered = arrayMove(dateItems, oldIdx, newIdx);
-    // Optimistic update
     setItems((prev) => {
-      const others = prev.filter((i) => i.service_date !== dateItems[0].service_date);
+      const others = prev.filter((i) => i.service_date !== activeDate);
       return [...others, ...reordered].sort((a, b) => a.service_date.localeCompare(b.service_date));
     });
-    // Persist sort_order
     await Promise.all(reordered.map((item, idx) =>
       supabase.from("order_items").update({ sort_order: idx } as any).eq("id", item.id)
     ));
@@ -412,30 +414,29 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
         </button>
       </div>
 
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead className="w-6" />
-            <TableHead className="w-[120px]">Date</TableHead>
-            <TableHead className="w-[300px]">Service</TableHead>
-            <TableHead className="w-[80px]">Qty</TableHead>
-            <TableHead className="w-[90px] text-right">Unit Price</TableHead>
-            <TableHead className="w-[80px] text-right">Total</TableHead>
-            <TableHead>Notes</TableHead>
-            <TableHead className="w-[80px]" />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {items.length === 0 ? (
-            <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground">No items</TableCell></TableRow>
-          ) : Object.entries(dateGroups).sort(([a], [b]) => a.localeCompare(b)).map(([date, dayItems]) => {
-            const dayNum = booking.start_date
-              ? Math.round((new Date(date).getTime() - new Date(booking.start_date).getTime()) / 86400000) + 1
-              : null;
-            return (
-              <DndContext key={date} sensors={sensors} collisionDetection={closestCenter}
-                onDragEnd={(e) => handleDragEnd(e, dayItems)}>
-                <SortableContext items={dayItems.map((i) => i.id)} strategy={verticalListSortingStrategy}>
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-6" />
+              <TableHead className="w-[120px]">Date</TableHead>
+              <TableHead className="w-[300px]">Service</TableHead>
+              <TableHead className="w-[80px]">Qty</TableHead>
+              <TableHead className="w-[90px] text-right">Unit Price</TableHead>
+              <TableHead className="w-[80px] text-right">Total</TableHead>
+              <TableHead>Notes</TableHead>
+              <TableHead className="w-[80px]" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {items.length === 0 ? (
+              <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground">No items</TableCell></TableRow>
+            ) : Object.entries(dateGroups).sort(([a], [b]) => a.localeCompare(b)).map(([date, dayItems]) => {
+              const dayNum = booking.start_date
+                ? Math.round((new Date(date).getTime() - new Date(booking.start_date).getTime()) / 86400000) + 1
+                : null;
+              return (
+                <SortableContext key={date} items={dayItems.map((i) => i.id)} strategy={verticalListSortingStrategy}>
                   {dayItems.map((item, idx) => (
                     <SortableItemRow key={item.id} id={item.id} isFirst={idx === 0}
                       dayNum={dayNum} date={date} rowSpanCount={dayItems.length}>
@@ -466,11 +467,11 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
                     </SortableItemRow>
                   ))}
                 </SortableContext>
-              </DndContext>
-            );
-          })}
-        </TableBody>
-      </Table>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </DndContext>
 
       {/* Add / Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>

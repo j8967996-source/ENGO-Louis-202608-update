@@ -23,6 +23,7 @@ export function MainContent({ children }: { children: ReactNode }) {
         <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-border bg-white/90 px-6">
           <button
             onClick={toggle}
+            suppressHydrationWarning
             className="rounded-md p-1.5 text-[#6b7280] transition-colors hover:bg-[#f3f4f6] hover:text-[#111827]"
             title={collapsed ? "展開側邊欄" : "收合側邊欄"}
           >

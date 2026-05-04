@@ -370,7 +370,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
           <div className="space-y-1.5 col-span-2 md:col-span-1">
             <Label className="text-xs font-medium text-[#6b7280]">Tour Type *</Label>
             <Select
-              value={optionsLoaded ? form.tour_type_id : undefined}
+              value={form.tour_type_id}
               onValueChange={(v) => setField("tour_type_id", v ?? "")}
             >
               <SelectTrigger>
@@ -402,9 +402,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
           <div className="space-y-1.5">
             <Label className="text-xs font-medium text-[#6b7280]">Group (Merged)</Label>
             <Select
-              value={optionsLoaded
-                ? (form.group_id || (form.custom_type === "day_tour" ? "__day_tour__" : "__none__"))
-                : undefined}
+              value={form.group_id || (form.custom_type === "day_tour" ? "__day_tour__" : "__none__")}
               onValueChange={(v) => setField("group_id", v ?? "")}
             >
               <SelectTrigger>

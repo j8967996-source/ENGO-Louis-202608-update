@@ -37,7 +37,9 @@ export default function TransactionCodesPage() {
           label: "Type",
           render: (r) => (
             <Badge variant={r.type === "revenue" ? "default" : "secondary"}>
-              {r.type}
+              {r.type === "remittance-prepay" ? "Remittance-prepay"
+                : r.type === "remittance-final" ? "Remittance-final"
+                : r.type}
             </Badge>
           ),
         },
@@ -92,6 +94,9 @@ export default function TransactionCodesPage() {
               <SelectContent>
                 <SelectItem value="revenue">Revenue</SelectItem>
                 <SelectItem value="payment">Payment</SelectItem>
+                <SelectItem value="refund">Refund</SelectItem>
+                <SelectItem value="remittance-prepay">Remittance-prepay</SelectItem>
+                <SelectItem value="remittance-final">Remittance-final</SelectItem>
               </SelectContent>
             </Select>
           </div>
