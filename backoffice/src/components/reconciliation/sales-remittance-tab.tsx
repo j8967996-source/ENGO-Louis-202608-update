@@ -1,6 +1,6 @@
 "use client";
 
-import * as XLSX from "xlsx";
+import readXlsxFile from "read-excel-file";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
@@ -92,14 +92,10 @@ export function SalesRemittanceTab() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const buffer = await file.arrayBuffer();
-      const wb = XLSX.read(buffer, { type: "array" });
-      const sheet = wb.Sheets[wb.SheetNames[0]];
+      // read-excel-file 直接吃 File, 回傳 (string|number|boolean|Date|null)[][]
+      const rawRows = (await readXlsxFile(file)) as unknown[][];
 
-      // Get raw rows to handle metadata rows at top of bank statement
-      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 }) as unknown[][];
-
-      // Find the actual header row (contains both "存" and "對方銀行")
+      // 找實際表頭列 (同時含「存」跟「對方銀行」)
       let headerIdx = -1;
       for (let i = 0; i < rawRows.length; i++) {
         const row = rawRows[i].map((c) => String(c ?? ""));
@@ -116,7 +112,7 @@ export function SalesRemittanceTab() {
 
       const headers = rawRows[headerIdx].map((c) => String(c ?? ""));
       const dataRows = rawRows.slice(headerIdx + 1)
-        .filter((row) => row.some((c) => c !== undefined && c !== ""))
+        .filter((row) => row.some((c) => c !== undefined && c !== null && c !== ""))
         .map((row) => {
           const obj: Record<string, unknown> = {};
           headers.forEach((h, i) => { obj[h] = row[i]; });
