@@ -6,6 +6,7 @@ import { Trash2, ChevronDown, ClipboardList, Receipt, FileText, CalendarCheck, W
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
 import { useUserMap } from "@/lib/use-user-map";
+import { useErpProgress } from "@/components/erp-progress-dialog";
 import { formatDateTime } from "@/lib/utils";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -70,6 +71,7 @@ export default function BookingDetailPage() {
 
   const [booking, setBooking] = useState<BookingData | null>(null);
   const { nameOf } = useUserMap();
+  const erpProgress = useErpProgress();
   const [loading, setLoading] = useState(!isNew);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -223,6 +225,10 @@ export default function BookingDetailPage() {
 
     // Completed / Cancelled → create GL entry for revenue recognition (Situation A: individual)
     if (newStatus === "completed" || newStatus === "cancelled") {
+      erpProgress.start([
+        "Building revenue recognition GL",
+        "Syncing to Acumatica ERP",
+      ]);
       const { data: revTx } = await supabase
         .from("transaction_codes")
         .select("debit_account, debit_subaccount, credit_account, credit_subaccount")
@@ -258,7 +264,7 @@ export default function BookingDetailPage() {
       const bookingDelta = Math.round(newPayments.reduce((s: number, p: any) => s + Number(p.amount), 0) * 100) / 100;
 
       if (bookingDelta <= 0) {
-        toast.info(`${booking.booking_number} ${newStatus} (revenue already fully recognized)`);
+        erpProgress.success(`${newStatus} (revenue already recognized)`);
         return;
       }
 
@@ -304,6 +310,7 @@ export default function BookingDetailPage() {
       if (glData) {
         const glLinesWithId = glLines.map((l) => ({ ...l, gl_id: glData.id }));
         await supabase.from("gl_entry_lines").insert(glLinesWithId);
+        erpProgress.next();
 
         const erpRes = await erpFetch("/api/erp/gl", {
           method: "POST",
@@ -322,10 +329,12 @@ export default function BookingDetailPage() {
         });
         const erpData = await erpRes.json();
         if (!erpData.success) {
-          toast.warning(`${newStatus} — ERP sync failed: ${erpData.error}`);
+          erpProgress.fail(`ERP sync failed: ${erpData.error}`);
         } else {
-          toast.success(`${booking.booking_number} ${newStatus}${erpData.batchNbr ? ` — GL ${erpData.batchNbr}` : ""}`);
+          erpProgress.success(`${newStatus}${erpData.batchNbr ? ` — GL ${erpData.batchNbr}` : ""}`);
         }
+      } else {
+        erpProgress.fail("GL creation failed");
       }
     }
   }
@@ -411,6 +420,7 @@ export default function BookingDetailPage() {
 
   return (
     <div className="space-y-5 overflow-x-hidden">
+      {erpProgress.dialog}
       {/* Top bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 md:gap-3">

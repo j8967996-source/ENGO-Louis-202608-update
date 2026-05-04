@@ -4,6 +4,7 @@ import * as XLSX from "xlsx";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
+import { useErpProgress } from "@/components/erp-progress-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +33,7 @@ interface RemittanceLine {
 
 export function SalesRemittanceTab() {
   const supabase = createClient();
+  const erpProgress = useErpProgress();
   const [lines, setLines] = useState<RemittanceLine[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -177,12 +179,22 @@ export function SalesRemittanceTab() {
     setUnmatchedIds(newUnmatched);
 
     if (newMatched.size > 0) {
+      erpProgress.start([
+        `Posting ${newMatched.size} matched line(s)`,
+        "Creating batch GL entry",
+        "Syncing to Acumatica ERP",
+      ]);
       const { error } = await supabase
         .from("folio_lines")
         .update({ status: "posted", posted_at: new Date().toISOString() })
         .in("id", [...newMatched]);
-      if (error) { toast.error(error.message); }
+      if (error) {
+        erpProgress.fail(error.message);
+        setChecking(false);
+        return;
+      }
       else {
+        erpProgress.next();
         // Situation B: batch GL entry
         const matchedLines = onHoldLines.filter((l) => newMatched.has(l.id));
         const paymentDates = matchedLines
@@ -238,6 +250,7 @@ export function SalesRemittanceTab() {
             ];
           });
           await supabase.from("gl_entry_lines").insert(glLines);
+          erpProgress.next();
 
           // Push batch GL to Acumatica ERP
           const erpRes = await erpFetch("/api/erp/gl", {
@@ -257,12 +270,13 @@ export function SalesRemittanceTab() {
           });
           const erpData = await erpRes.json();
           if (!erpData.success) {
-            toast.warning(`${newMatched.size} matched & posted — ERP sync failed: ${erpData.error}`);
+            erpProgress.fail(`ERP sync failed: ${erpData.error}`);
           } else {
-            toast.success(`${newMatched.size} matched & posted & synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}. ${newUnmatched.size} unmatched — please review manually.`);
+            const unmatchedNote = newUnmatched.size > 0 ? ` (${newUnmatched.size} unmatched — please review)` : "";
+            erpProgress.success(`${newMatched.size} synced${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}${unmatchedNote}`);
           }
         } else {
-          toast.success(`${newMatched.size} matched & posted. ${newUnmatched.size} unmatched — please review manually.`);
+          erpProgress.fail(`GL creation failed${newUnmatched.size > 0 ? ` (${newUnmatched.size} unmatched too)` : ""}`);
         }
         fetchData();
       }
@@ -283,6 +297,7 @@ export function SalesRemittanceTab() {
 
   return (
     <div className="space-y-4 mt-4">
+      {erpProgress.dialog}
       {/* Filters + actions */}
       <div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 shadow-sm">
         <div className="flex flex-wrap items-end gap-3">

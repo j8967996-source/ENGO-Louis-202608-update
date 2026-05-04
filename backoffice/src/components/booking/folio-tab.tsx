@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { Pencil } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
+import { useErpProgress } from "@/components/erp-progress-dialog";
 import { formatDateTime } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -60,6 +61,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
   const [reversingLine, setReversingLine] = useState<FolioLine | null>(null);
   const [reversing, setReversing] = useState(false);
   const [revenueRecognized, setRevenueRecognized] = useState(false);
+  const erpProgress = useErpProgress();
 
   // Form state
   const [form, setForm] = useState({
@@ -239,20 +241,37 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
   }
 
   async function handleConfirmPost(line: FolioLine) {
+    const isPayment = line.type === "payment";
+    const isRefund  = line.type === "refund";
+
+    // 只有 payment / refund 會跑長鏈 (含 Acumatica push), 才開 progress dialog
+    if (isPayment) {
+      erpProgress.start(["Posting folio line", "Creating GL entry", "Syncing to Acumatica ERP"]);
+    } else if (isRefund) {
+      erpProgress.start(["Posting folio line", "Creating AP record", "Syncing to Acumatica ERP"]);
+    }
+
+    // Step 0: post folio line
     const { error } = await supabase
       .from("folio_lines")
       .update({ status: "posted", posted_at: new Date().toISOString() })
       .eq("id", line.id);
-    if (error) { toast.error(error.message); return; }
+    if (error) {
+      if (isPayment || isRefund) erpProgress.fail(`Folio update failed: ${error.message}`);
+      else toast.error(error.message);
+      return;
+    }
+    if (isPayment || isRefund) erpProgress.next();
 
-    // Payment confirmed (remittance) → create GL entry (Situation A: individual confirm)
-    if (line.type === "payment") {
+    // Payment confirmed → create GL entry + push
+    if (isPayment) {
       const paymentDate = line.payment_date || new Date().toISOString().slice(0, 10);
       const txName = line.transaction_codes?.name || "";
       const description = `${booking.booking_number} ${paymentDate} Remittance`;
       const txDesc = `${booking.booking_number} ${paymentDate} ${txName}`;
       const amount = Math.abs(Number(line.amount));
 
+      // Step 1: GL entry + lines
       const { data: glData, error: glError } = await supabase
         .from("gl_entries")
         .insert({
@@ -266,61 +285,56 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
         })
         .select("id")
         .single();
+      if (glError || !glData) {
+        erpProgress.fail(`GL creation failed: ${glError?.message ?? "unknown"}`);
+        fetchFolio();
+        return;
+      }
+      const glLines = [
+        {
+          gl_id: glData.id, branch: "ENGO",
+          account: line.transaction_codes?.debit_account || "",
+          sub_account: line.transaction_codes?.debit_subaccount || "",
+          debit_amount: amount, credit_amount: null,
+          transaction_desc: txDesc, folio_line_id: line.id,
+        },
+        {
+          gl_id: glData.id, branch: "ENGO",
+          account: line.transaction_codes?.credit_account || "",
+          sub_account: line.transaction_codes?.credit_subaccount || "",
+          debit_amount: null, credit_amount: amount,
+          transaction_desc: txDesc, folio_line_id: line.id,
+        },
+      ];
+      await supabase.from("gl_entry_lines").insert(glLines);
+      erpProgress.next();
 
-      if (glError) {
-        toast.error(`Posted but GL creation failed: ${glError.message}`);
-      } else if (glData) {
-        const glLines = [
-          {
-            gl_id: glData.id,
-            branch: "ENGO",
-            account: line.transaction_codes?.debit_account || "",
-            sub_account: line.transaction_codes?.debit_subaccount || "",
-            debit_amount: amount,
-            credit_amount: null,
-            transaction_desc: txDesc,
-            folio_line_id: line.id,
-          },
-          {
-            gl_id: glData.id,
-            branch: "ENGO",
-            account: line.transaction_codes?.credit_account || "",
-            sub_account: line.transaction_codes?.credit_subaccount || "",
-            debit_amount: null,
-            credit_amount: amount,
-            transaction_desc: txDesc,
-            folio_line_id: line.id,
-          },
-        ];
-        await supabase.from("gl_entry_lines").insert(glLines);
-
-        // Push to Acumatica ERP
-        const erpRes = await erpFetch("/api/erp/gl", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            date: paymentDate,
-            description,
-            lines: glLines.map((l) => ({
-              account: l.account,
-              sub_account: l.sub_account,
-              debit_amount: l.debit_amount,
-              credit_amount: l.credit_amount,
-              transaction_desc: l.transaction_desc,
-            })),
-          }),
-        });
-        const erpData = await erpRes.json();
-        if (!erpData.success) {
-          toast.warning(`Posted — ERP sync failed: ${erpData.error}`);
-        } else {
-          toast.success(`Posted & synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
-        }
+      // Step 2: ERP push
+      const erpRes = await erpFetch("/api/erp/gl", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: paymentDate,
+          description,
+          lines: glLines.map((l) => ({
+            account: l.account,
+            sub_account: l.sub_account,
+            debit_amount: l.debit_amount,
+            credit_amount: l.credit_amount,
+            transaction_desc: l.transaction_desc,
+          })),
+        }),
+      });
+      const erpData = await erpRes.json();
+      if (!erpData.success) {
+        erpProgress.fail(`ERP sync failed: ${erpData.error}`);
+      } else {
+        erpProgress.success(`Synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
       }
     }
 
-    // Refund confirmed → create accounts payable record + push to ERP
-    if (line.type === "refund") {
+    // Refund confirmed → create AP + push
+    if (isRefund) {
       const cleanDescription = (line.description || "").replace(/^\[REFUND Reason: [^\]]*\]\s*/, "");
       const combined = [booking.booking_number, line.reference_number, cleanDescription].filter(Boolean).join(" ").trim();
       const billDescription = combined || `Cancel Refund ${booking.booking_number}`;
@@ -328,6 +342,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       const unitCost = Math.abs(Number(line.amount));
       const today = new Date().toISOString().slice(0, 10);
 
+      // Step 1: AP record + lines
       const { data: apData, error: apError } = await supabase
         .from("accounts_payable")
         .insert({
@@ -344,55 +359,51 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
         })
         .select("id")
         .single();
+      if (apError || !apData) {
+        erpProgress.fail(`AP creation failed: ${apError?.message ?? "unknown"}`);
+        fetchFolio();
+        return;
+      }
+      const apLine = {
+        ap_id: apData.id, branch: "ENGO",
+        transaction_desc: lineDescription,
+        account: "20500", sub_account: "000000000",
+        quantity: 1, unit_cost: unitCost, amount: unitCost,
+        financial_branch: "ENGO", cash_account: "ENL-TWD-E",
+      };
+      await supabase.from("accounts_payable_lines").insert(apLine);
+      erpProgress.next();
 
-      if (apError) {
-        toast.error(`Posted but AP creation failed: ${apError.message}`);
-      } else if (apData) {
-        const apLine = {
-          ap_id: apData.id,
-          branch: "ENGO",
-          transaction_desc: lineDescription,
-          account: "20500",
-          sub_account: "000000000",
-          quantity: 1,
-          unit_cost: unitCost,
-          amount: unitCost,
+      // Step 2: ERP push
+      const erpRes = await erpFetch("/api/erp/ap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          vendor: "ENGO-GROUP",
+          vendor_ref: "Refund",
+          date: today,
+          description: billDescription,
           financial_branch: "ENGO",
           cash_account: "ENL-TWD-E",
-        };
-        await supabase.from("accounts_payable_lines").insert(apLine);
-
-        // Push to Acumatica ERP
-        const erpRes = await erpFetch("/api/erp/ap", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            vendor: "ENGO-GROUP",
-            vendor_ref: "Refund",
-            date: today,
-            description: billDescription,
-            financial_branch: "ENGO",
-            cash_account: "ENL-TWD-E",
-            lines: [{
-              account: apLine.account,
-              sub_account: apLine.sub_account,
-              quantity: apLine.quantity,
-              unit_cost: apLine.unit_cost,
-              amount: apLine.amount,
-              transaction_desc: apLine.transaction_desc,
-            }],
-          }),
-        });
-        const erpData = await erpRes.json();
-        if (!erpData.success) {
-          toast.warning(`Posted — ERP sync failed: ${erpData.error}`);
-        } else {
-          toast.success(`Posted & synced to ERP${erpData.refNbr ? ` (${erpData.refNbr})` : ""}`);
-        }
+          lines: [{
+            account: apLine.account,
+            sub_account: apLine.sub_account,
+            quantity: apLine.quantity,
+            unit_cost: apLine.unit_cost,
+            amount: apLine.amount,
+            transaction_desc: apLine.transaction_desc,
+          }],
+        }),
+      });
+      const erpData = await erpRes.json();
+      if (!erpData.success) {
+        erpProgress.fail(`ERP sync failed: ${erpData.error}`);
+      } else {
+        erpProgress.success(`Synced to ERP${erpData.refNbr ? ` (${erpData.refNbr})` : ""}`);
       }
     }
 
-    if (line.type !== "payment" && line.type !== "refund") {
+    if (!isPayment && !isRefund) {
       toast.success("Posted");
     }
     fetchFolio();
@@ -400,13 +411,19 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
 
   async function handleReverse(line: FolioLine) {
     setReversing(true);
+    erpProgress.start(["Reversing folio line", "Creating reversing GL entry", "Syncing to Acumatica ERP"]);
+
     const { error } = await supabase
       .from("folio_lines")
       .update({ status: "reversed" })
       .eq("id", line.id);
-    if (error) { toast.error(error.message); return; }
+    if (error) {
+      erpProgress.fail(`Folio update failed: ${error.message}`);
+      setReversing(false);
+      return;
+    }
+    erpProgress.next();
 
-    // Create reversing GL entry (flip debit/credit to offset original)
     const paymentDate = line.payment_date || new Date().toISOString().slice(0, 10);
     const description = `${booking.booking_number} ${paymentDate} Reversal`;
     const txDesc = `${booking.booking_number} ${paymentDate} Reversal`;
@@ -418,15 +435,16 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       .select("id")
       .single();
 
-    if (glError) {
-      toast.warning(`Reversed — GL creation failed: ${glError.message}`);
-    } else if (glData) {
-      // Flip: original was Dr debit_account / Cr credit_account → reversal is Dr credit_account / Cr debit_account
+    if (glError || !glData) {
+      erpProgress.fail(`GL creation failed: ${glError?.message ?? "unknown"}`);
+    } else {
+      // Flip: original Dr debit_account / Cr credit_account → reversal flips it
       const glLines = [
         { gl_id: glData.id, branch: "ENGO", account: line.transaction_codes?.credit_account || "", sub_account: line.transaction_codes?.credit_subaccount || "", debit_amount: amount, credit_amount: null, transaction_desc: txDesc },
         { gl_id: glData.id, branch: "ENGO", account: line.transaction_codes?.debit_account || "", sub_account: line.transaction_codes?.debit_subaccount || "", debit_amount: null, credit_amount: amount, transaction_desc: txDesc },
       ];
       await supabase.from("gl_entry_lines").insert(glLines);
+      erpProgress.next();
 
       const erpRes = await erpFetch("/api/erp/gl", {
         method: "POST",
@@ -445,9 +463,9 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       });
       const erpData = await erpRes.json();
       if (!erpData.success) {
-        toast.warning(`Reversed — ERP sync failed: ${erpData.error}`);
+        erpProgress.fail(`ERP sync failed: ${erpData.error}`);
       } else {
-        toast.success(`Reversed & synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
+        erpProgress.success(`Reversed${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
       }
     }
     setReversing(false);
@@ -652,6 +670,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
 
   return (
     <div className="space-y-4">
+      {erpProgress.dialog}
       {/* Summary bar */}
       <div className="flex items-center gap-6 rounded-xl border border-[#e5e7eb] bg-white px-5 py-3 shadow-sm shadow-black/[0.03]">
         <div>

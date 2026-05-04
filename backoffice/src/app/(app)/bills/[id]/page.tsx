@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { Trash2, X, Plus } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
+import { useErpProgress } from "@/components/erp-progress-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -75,6 +76,7 @@ export default function BillDetailPage() {
   const id = params.id as string;
   const isNew = id === "new";
   const supabase = createClient();
+  const erpProgress = useErpProgress();
 
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
@@ -311,16 +313,34 @@ export default function BillDetailPage() {
     if (!vendorId) { toast.error("Vendor required"); return; }
     if (lines.length === 0) { toast.error("At least one line required"); return; }
     setConfirming(true);
+    setConfirmOpen(false);
+
+    const hasAttachments = attachments.length > 0;
+    const steps = [
+      "Saving bill",
+      "Pushing AP to Acumatica ERP",
+      "Marking bill as completed",
+      ...(hasAttachments ? [`Uploading ${attachments.length} attachment(s)`] : []),
+    ];
+    erpProgress.start(steps);
+
     try {
       const wasNew = isNew;
+      // Step 0: save (insert + lines + allocations)
       const savedId = wasNew ? await handleSave({ skipNavigate: true }) : id;
-      if (!savedId) return;
+      if (!savedId) {
+        erpProgress.fail("Save failed");
+        return;
+      }
 
       const v = vendors.find((x) => x.id === vendorId);
-      if (!v) { toast.error("Vendor missing"); return; }
+      if (!v) {
+        erpProgress.fail("Vendor missing");
+        return;
+      }
+      erpProgress.next();
 
       const billDesc = description || renderDescription(v.description, date);
-
       const erpLines = lines.map((l) => {
         const ct = costTypes.find((x) => x.id === l.cost_type_id);
         const amt = parseFloat(l.amount);
@@ -334,6 +354,7 @@ export default function BillDetailPage() {
         };
       });
 
+      // Step 1: ERP push
       const erpRes = await erpFetch("/api/erp/ap", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -352,50 +373,47 @@ export default function BillDetailPage() {
       });
       const erpData = await erpRes.json();
       if (!erpData.success) {
-        toast.warning(`ERP push failed: ${erpData.error}`);
+        erpProgress.fail(`ERP push failed: ${erpData.error}`);
         return;
       }
-
       const refNbr = erpData.refNbr || null;
       const guid = erpData.guid || null;
+      erpProgress.next();
+
+      // Step 2: mark completed
       await supabase
         .from("bills")
-        .update({ status: "completed", acu_ref_nbr: refNbr, updated_at: new Date().toISOString() })
+        .update({ status: "completed", acu_ref_nbr: refNbr })
         .eq("id", savedId);
       setStatus("completed");
       setAcuRefNbr(refNbr);
-      setConfirmOpen(false);
+      erpProgress.next();
 
-      // Upload attachments (if any) to Acumatica
-      let attachmentMsg = "";
-      console.log("[Confirm] attachments at upload time:", attachments.length, attachments.map((f) => f.name));
-      if ((refNbr || guid) && attachments.length > 0) {
+      // Step 3 (optional): upload attachments
+      if (hasAttachments && (refNbr || guid)) {
         try {
           const fd = new FormData();
           if (refNbr) fd.append("refNbr", refNbr);
           if (guid) fd.append("guid", guid);
           attachments.forEach((f) => fd.append("files", f));
-          console.log("[Confirm] sending to /api/erp/ap/files, refNbr=", refNbr, "guid=", guid);
           const fres = await erpFetch("/api/erp/ap/files", { method: "POST", body: fd });
           const fdata = await fres.json();
-          console.log("[Confirm] /api/erp/ap/files response:", fdata);
           if (!fdata.success) {
             const fails = (fdata.results || []).filter((r: any) => !r.success).map((r: any) => r.filename).join(", ");
-            toast.warning(`Bill synced, but some attachments failed: ${fails || fdata.error}`);
-          } else {
-            attachmentMsg = ` & ${attachments.length} attachment(s)`;
-            setAttachments([]);
+            erpProgress.fail(`Bill synced, but attachments failed: ${fails || fdata.error}`);
+            if (wasNew && savedId !== id) router.replace(`/bills/${savedId}`);
+            return;
           }
+          setAttachments([]);
         } catch (e: any) {
-          toast.warning(`Bill synced, but attachment upload failed: ${e?.message || e}`);
+          erpProgress.fail(`Bill synced, but attachment upload failed: ${e?.message || e}`);
+          if (wasNew && savedId !== id) router.replace(`/bills/${savedId}`);
+          return;
         }
       }
-      toast.success(`Bill confirmed${attachmentMsg} & synced to ERP${refNbr ? ` (${refNbr})` : ""}`);
 
-      // Navigate to the saved bill page (only if it was new)
-      if (wasNew && savedId !== id) {
-        router.replace(`/bills/${savedId}`);
-      }
+      erpProgress.success(`Bill confirmed${refNbr ? ` (${refNbr})` : ""}`);
+      if (wasNew && savedId !== id) router.replace(`/bills/${savedId}`);
     } finally {
       setConfirming(false);
     }
@@ -409,27 +427,25 @@ export default function BillDetailPage() {
   }
 
   async function uploadAttachmentsToErp() {
-    console.log("[UploadERP] start: acuRefNbr=", acuRefNbr, "attachments=", attachments.length);
     if (!acuRefNbr) { toast.error("Bill has no ERP reference; cannot upload attachments"); return; }
     if (attachments.length === 0) { toast.error("No files to upload"); return; }
     setUploadingFiles(true);
+    erpProgress.start([`Uploading ${attachments.length} attachment(s) to Acumatica`]);
     try {
       const fd = new FormData();
       fd.append("refNbr", acuRefNbr);
       attachments.forEach((f) => fd.append("files", f));
-      console.log("[UploadERP] sending POST /api/erp/ap/files");
       const res = await erpFetch("/api/erp/ap/files", { method: "POST", body: fd });
       const data = await res.json();
-      console.log("[UploadERP] response:", data);
       if (!data.success) {
         const fails = (data.results || []).filter((r: any) => !r.success).map((r: any) => `${r.filename}: ${r.error}`).join(" | ");
-        toast.warning(`Upload failed: ${fails || data.error}`);
+        erpProgress.fail(`Upload failed: ${fails || data.error}`);
       } else {
-        toast.success(`${attachments.length} attachment(s) uploaded to ERP`);
         setAttachments([]);
+        erpProgress.success(`${attachments.length} attachment(s) uploaded`);
       }
     } catch (e: any) {
-      toast.error(`Upload error: ${e?.message || e}`);
+      erpProgress.fail(`Upload error: ${e?.message || e}`);
     } finally {
       setUploadingFiles(false);
     }
@@ -455,6 +471,7 @@ export default function BillDetailPage() {
 
   return (
     <div className="space-y-5">
+      {erpProgress.dialog}
       {/* Top bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 md:gap-3">

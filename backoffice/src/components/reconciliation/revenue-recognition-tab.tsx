@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
+import { useErpProgress } from "@/components/erp-progress-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -37,6 +38,7 @@ interface RawFolioLine {
 
 export function RevenueRecognitionTab() {
   const supabase = createClient();
+  const erpProgress = useErpProgress();
   const [rows, setRows] = useState<BookingRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
@@ -115,12 +117,22 @@ export function RevenueRecognitionTab() {
     if (!canConfirm) return;
     if (!confirm(`Confirm revenue for ${selectedRows.length} booking(s)? Booking status will change to Completed.`)) return;
     setConfirming(true);
+    erpProgress.start([
+      `Marking ${selectedRows.length} booking(s) Completed`,
+      "Building split GL entries",
+      "Syncing to Acumatica ERP",
+    ]);
     const { error } = await supabase
       .from("bookings")
       .update({ status: "completed" })
       .in("id", [...selected]);
-    if (error) { toast.error(error.message); }
+    if (error) {
+      erpProgress.fail(error.message);
+      setConfirming(false);
+      return;
+    }
     else {
+      erpProgress.next();
       // Get Revenue transaction code (for accounts)
       const { data: revTx } = await supabase
         .from("transaction_codes")
@@ -193,7 +205,7 @@ export function RevenueRecognitionTab() {
       }
 
       if (allLines.length === 0) {
-        toast.info(`${selectedRows.length} booking(s) marked as Completed (revenue already fully recognized)`);
+        erpProgress.success(`${selectedRows.length} booking(s) Completed (revenue already recognized)`);
       } else {
         const latestDate = dates.sort().pop() || new Date().toISOString().slice(0, 10);
         const bookingNumbers = selectedRows.map((r) => r.booking_number).join(", ");
@@ -207,6 +219,7 @@ export function RevenueRecognitionTab() {
         if (glData) {
           const glLinesWithId = allLines.map((l) => ({ ...l, gl_id: glData.id }));
           await supabase.from("gl_entry_lines").insert(glLinesWithId);
+          erpProgress.next();
 
           const erpRes = await erpFetch("/api/erp/gl", {
             method: "POST",
@@ -225,12 +238,12 @@ export function RevenueRecognitionTab() {
           });
           const erpData = await erpRes.json();
           if (!erpData.success) {
-            toast.warning(`Completed — ERP sync failed: ${erpData.error}`);
+            erpProgress.fail(`ERP sync failed: ${erpData.error}`);
           } else {
-            toast.success(`${selectedRows.length} booking(s) Completed & synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
+            erpProgress.success(`${selectedRows.length} booking(s) synced${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
           }
         } else {
-          toast.success(`${selectedRows.length} booking(s) marked as Completed`);
+          erpProgress.fail("GL creation failed");
         }
       }
       setSelected(new Set());
@@ -254,6 +267,7 @@ export function RevenueRecognitionTab() {
 
   return (
     <div className="space-y-4 mt-4">
+      {erpProgress.dialog}
       {/* Filters + Revenue Confirm */}
       <div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 shadow-sm">
         <div className="flex flex-wrap items-end gap-3">
