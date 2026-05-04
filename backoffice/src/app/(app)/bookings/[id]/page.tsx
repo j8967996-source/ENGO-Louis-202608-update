@@ -108,9 +108,41 @@ export default function BookingDetailPage() {
       toast.error("Booking not found");
     } else {
       setBooking(data as unknown as BookingData);
-      if ((data as any).exchange_rate) setExchangeRate(Number((data as any).exchange_rate));
+      const stored = (data as any).exchange_rate;
+      if (stored) {
+        setExchangeRate(Number(stored));
+      } else {
+        // DB 沒匯率 -> 抓 booking 建立日當天的 ERP 匯率 (失敗則 fallback 最接近的歷史 booking), 寫回 DB.
+        const createdAt = (data as any).created_at;
+        const bookingDate = typeof createdAt === "string" ? createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
+        autoFetchExchangeRate(bookingDate);
+      }
     }
     setLoading(false);
+  }
+
+  async function autoFetchExchangeRate(bookingDate: string) {
+    try {
+      const res = await erpFetch(
+        `/api/acumatica/currency-rate?date=${bookingDate}&toCurrency=PHP&fromCurrency=TWD`
+      );
+      if (!res.ok) return;
+      const json = await res.json();
+      const rate = Number(json?.rate);
+      if (!rate || !isFinite(rate)) return;
+      const rounded = Math.round(rate * 10000) / 10000;
+      setExchangeRate(rounded);
+      setBooking((prev) => (prev ? { ...prev, exchange_rate: rounded } as BookingData : prev));
+      await supabase.from("bookings").update({ exchange_rate: rounded }).eq("id", id);
+      if (json.source === "fallback") {
+        toast.info(`匯率: ERP 取不到 ${bookingDate} 匯率, 套用最接近的歷史匯率 ${rounded}`);
+      } else {
+        toast.success(`匯率已從 ERP 同步 (${bookingDate}): ${rounded}`);
+      }
+    } catch (err) {
+      console.warn("[exchange-rate] auto-fetch failed:", err);
+      toast.error("匯率自動同步失敗, 請手動輸入");
+    }
   }
 
   async function fetchCostSummary() {
@@ -180,8 +212,9 @@ export default function BookingDetailPage() {
   }
 
   async function updateExchangeRate(rate: number) {
-    setExchangeRate(rate);
-    await supabase.from("bookings").update({ exchange_rate: rate }).eq("id", id);
+    const rounded = Math.round(rate * 10000) / 10000;
+    setExchangeRate(rounded);
+    await supabase.from("bookings").update({ exchange_rate: rounded }).eq("id", id);
   }
 
   async function handleStatusChange(newStatus: string) {

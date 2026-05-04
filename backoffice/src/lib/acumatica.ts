@@ -102,6 +102,41 @@ export async function getCurrencyRate(opts: {
   return typeof rate === "number" ? rate : null;
 }
 
+// Acumatica CM301000 (Currency Rates inquiry) 透過自訂 endpoint API/23.200.001 取匯率.
+// 必須 PUT, 必須帶 $expand=RateDetails.
+//
+// 用 RateReciprocal: e.g. 對 booking 來說 PHP cost / rate = TWD cost,
+// 即 rate = 1 TWD 換多少 PHP (= TWD entry 的 RateReciprocal value),
+// 所以呼叫時 toCurrency="PHP", fromCurrency="TWD".
+export async function getAcumaticaCurrencyRate(opts: {
+  toCurrency: string;     // body ToCurrency, e.g. "PHP"
+  fromCurrency: string;   // 從 RateDetails 過濾, e.g. "TWD"
+  date: string;           // EffectiveDate YYYY-MM-DD
+}, userCookie: string | null | undefined): Promise<{ rate: number; effectiveDate: string } | null> {
+  const cookie = ensureCookie(userCookie);
+  const url = `${BASE}/entity/API/23.200.001/CurrencyRate?$expand=RateDetails`;
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({
+      ToCurrency:    { value: opts.toCurrency },
+      EffectiveDate: { value: opts.date },
+    }),
+  });
+  if (res.status === 401) throw new AcuSessionRequiredError();
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Currency rate fetch failed (${res.status}): ${text.slice(0, 400)}`);
+  }
+  const data = await res.json();
+  const detail = (data?.RateDetails ?? []).find(
+    (d: { FromCurrency?: { value?: string } }) => d?.FromCurrency?.value === opts.fromCurrency
+  );
+  const rate = detail?.RateReciprocal?.value;
+  if (typeof rate !== "number") return null;
+  return { rate, effectiveDate: data?.EffectiveDate?.value ?? opts.date };
+}
+
 export async function attachFileToBill(opts: {
   guid?: string | null;
   refNbr?: string | null;
