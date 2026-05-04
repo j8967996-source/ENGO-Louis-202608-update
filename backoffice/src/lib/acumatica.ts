@@ -1,32 +1,23 @@
+// Acumatica ERP push helpers.
+//
+// 設計原則 (對齊 PR #6 的 acu-session pattern):
+// - 不在這裡做 login/logout. 拿不到 user 的 acu-session cookie 就直接拒絕.
+// - 過帳是用使用者本人的 ERP 身份 (不是服務帳號), 所以呼叫端必須先把 cookie 傳進來.
+// - cookie 來源是 /api/auth/login 寫進去的 acu-session httpOnly cookie.
+// - cookie 失效 -> 丟 ACU_SESSION_REQUIRED, route 轉成 401, 前端跳「ERP 連線過期, 請重新登入」.
+
 const BASE = (process.env.ACU_BASE_URL ?? "").replace(/\/$/, "");
 const API = `${BASE}/entity/Default/23.200.001`;
 
-async function login(): Promise<string> {
-  const res = await fetch(`${BASE}/entity/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name: process.env.ACU_USERNAME,
-      password: process.env.ACU_PASSWORD,
-      company: process.env.ACU_COMPANY ?? "HHG",
-    }),
-  });
-  if (!res.ok) throw new Error(`Acumatica login failed: ${res.status}`);
-  const setCookie = res.headers.get("set-cookie") ?? "";
-  // Extract all cookie name=value pairs (Acumatica needs .ASPXAUTH + ASP.NET_SessionId)
-  const cookies = setCookie
-    .split(/,(?=[^;]+=[^;])/)
-    .map((c) => c.trim().split(";")[0].trim())
-    .filter(Boolean);
-  if (cookies.length === 0) throw new Error("No session cookie from Acumatica");
-  return cookies.join("; ");
+export class AcuSessionRequiredError extends Error {
+  code = "ACU_SESSION_REQUIRED" as const;
+  constructor() { super("Acumatica session required"); }
 }
 
-async function logout(cookie: string) {
-  await fetch(`${BASE}/entity/auth/logout`, {
-    method: "POST",
-    headers: { Cookie: cookie },
-  }).catch(() => {});
+function ensureCookie(cookie: string | null | undefined): string {
+  if (!cookie) throw new AcuSessionRequiredError();
+  if (!BASE) throw new Error("ACU_BASE_URL not configured");
+  return cookie;
 }
 
 export interface GLLine {
@@ -42,71 +33,64 @@ export async function pushGLEntry(entry: {
   description: string;
   lines: GLLine[];
   hold?: boolean;
-}) {
-  if (!process.env.ACU_USERNAME) throw new Error("Acumatica credentials not configured (ACU_USERNAME missing)");
-  const cookie = await login();
-  try {
-    const body = {
-      Module:      { value: "GL" },
-      LedgerID:    { value: "MGMT" },
+}, userCookie: string | null | undefined) {
+  const cookie = ensureCookie(userCookie);
+  const body = {
+    Module:      { value: "GL" },
+    LedgerID:    { value: "MGMT" },
+    BranchID:    { value: "ENGO" },
+    CurrencyID:  { value: "TWD" },
+    Date:        { value: entry.date },
+    Description: { value: entry.description },
+    Hold:        { value: true },          // Step 1 一律 hold:true 才能塞 details
+    Details: entry.lines.map((l) => ({
       BranchID:    { value: "ENGO" },
-      CurrencyID:  { value: "TWD" },
-      Date:        { value: entry.date },
-      Description: { value: entry.description },
-      Hold:        { value: entry.hold ?? false },
-      Details: entry.lines.map((l) => ({
-        BranchID:    { value: "ENGO" },
-        Account:     { value: l.account },
-        Subaccount:  { value: l.sub_account.replace(/-/g, "") },
-        Project:     { value: "X" },
-        DebitAmount: { value: l.debit_amount ?? 0 },
-        CreditAmount:{ value: l.credit_amount ?? 0 },
-        TransactionDescription: { value: l.transaction_desc },
-      })),
-    };
-    // Step 1: create with Hold:true so Acumatica accepts the detail lines
-    body.Hold = { value: true };
-    const res = await fetch(`${API}/JournalTransaction?$expand=Details`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`GL push failed (${res.status}): ${text.slice(0, 2000)}`);
-    }
-    const created = await res.json();
+      Account:     { value: l.account },
+      Subaccount:  { value: l.sub_account.replace(/-/g, "") },
+      Project:     { value: "X" },
+      DebitAmount: { value: l.debit_amount ?? 0 },
+      CreditAmount:{ value: l.credit_amount ?? 0 },
+      TransactionDescription: { value: l.transaction_desc },
+    })),
+  };
 
-    // Step 2: release (Hold:false) only if not explicitly kept on hold
-    if (!entry.hold) {
-      const batchNbr = created?.BatchNbr?.value;
-      if (batchNbr) {
-        await fetch(`${API}/JournalTransaction`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json", Cookie: cookie },
-          body: JSON.stringify({
-            Module:    { value: "GL" },
-            BatchNbr:  { value: batchNbr },
-            Hold:      { value: false },
-          }),
-        });
-      }
-    }
-    return created;
-  } finally {
-    await logout(cookie);
+  const res = await fetch(`${API}/JournalTransaction?$expand=Details`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) throw new AcuSessionRequiredError();
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`GL push failed (${res.status}): ${text.slice(0, 2000)}`);
   }
+  const created = await res.json();
+
+  // Step 2: release hold (除非呼叫端要求保留 hold)
+  if (!entry.hold) {
+    const batchNbr = created?.BatchNbr?.value;
+    if (batchNbr) {
+      const r2 = await fetch(`${API}/JournalTransaction`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Cookie: cookie },
+        body: JSON.stringify({
+          Module:    { value: "GL" },
+          BatchNbr:  { value: batchNbr },
+          Hold:      { value: false },
+        }),
+      });
+      if (r2.status === 401) throw new AcuSessionRequiredError();
+    }
+  }
+  return created;
 }
 
-
-
 // Fetches latest TWD/PHP-style rate from frankfurter.app (ECB).
-// Acumatica's default REST endpoint doesn't expose CurrencyRate, and this rate
-// is only used for in-app cost allocation display — NOT for ERP postings.
+// 不需要 ERP session, 純對外 HTTP.
 export async function getCurrencyRate(opts: {
-  date: string;   // YYYY-MM-DD (use "latest" if today)
-  from: string;   // e.g. "TWD"
-  to: string;     // e.g. "PHP"
+  date: string;
+  from: string;
+  to: string;
 }): Promise<number | null> {
   const today = new Date().toISOString().slice(0, 10);
   const datePart = opts.date && opts.date < today ? opts.date : "latest";
@@ -118,38 +102,39 @@ export async function getCurrencyRate(opts: {
   return typeof rate === "number" ? rate : null;
 }
 
-export async function attachFileToBill(opts: { guid?: string | null; refNbr?: string | null; filename: string; fileBuffer: ArrayBuffer; mimeType: string }) {
-  if (!process.env.ACU_USERNAME) throw new Error("Acumatica credentials not configured");
-  const cookie = await login();
+export async function attachFileToBill(opts: {
+  guid?: string | null;
+  refNbr?: string | null;
+  filename: string;
+  fileBuffer: ArrayBuffer;
+  mimeType: string;
+}, userCookie: string | null | undefined) {
+  const cookie = ensureCookie(userCookie);
   const safeName = encodeURIComponent(opts.filename);
-  try {
-    // Build URL: prefer composite key path (Bill/{Type}/{ReferenceNbr}); fall back to GUID
-    let url: string;
-    if (opts.refNbr) {
-      url = `${API}/Bill/Bill/${encodeURIComponent(opts.refNbr)}/files/${safeName}`;
-    } else if (opts.guid) {
-      url = `${API}/Bill/${opts.guid}/files/${safeName}`;
-    } else {
-      throw new Error("Need guid or refNbr for attachment");
-    }
-
-    const res = await fetch(url, {
-      method: "PUT",
-      headers: {
-        Cookie: cookie,
-        "Content-Type": opts.mimeType || "application/octet-stream",
-        "Accept": "application/json",
-      },
-      body: opts.fileBuffer,
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`Attach file failed (${res.status}): ${text.slice(0, 400)}`);
-    }
-    return true;
-  } finally {
-    await logout(cookie);
+  let url: string;
+  if (opts.refNbr) {
+    url = `${API}/Bill/Bill/${encodeURIComponent(opts.refNbr)}/files/${safeName}`;
+  } else if (opts.guid) {
+    url = `${API}/Bill/${opts.guid}/files/${safeName}`;
+  } else {
+    throw new Error("Need guid or refNbr for attachment");
   }
+
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: {
+      Cookie: cookie,
+      "Content-Type": opts.mimeType || "application/octet-stream",
+      "Accept": "application/json",
+    },
+    body: opts.fileBuffer,
+  });
+  if (res.status === 401) throw new AcuSessionRequiredError();
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Attach file failed (${res.status}): ${text.slice(0, 400)}`);
+  }
+  return true;
 }
 
 export interface APLine {
@@ -170,66 +155,62 @@ export async function pushAPBill(bill: {
   cash_account: string;
   request_category?: string;
   payment_or_liquidation?: string;
-  currency?: string;     // default TWD
+  currency?: string;
   lines: APLine[];
-}) {
-  if (!process.env.ACU_USERNAME) throw new Error("Acumatica credentials not configured (ACU_USERNAME missing)");
-  const cookie = await login();
-  try {
-    const body: Record<string, unknown> = {
-      Type:        { value: "Bill" },
-      CurrencyID:  { value: bill.currency ?? "TWD" },
-      CashAccount: { value: bill.cash_account },
-      Vendor:      { value: bill.vendor },
-      VendorRef:   { value: bill.vendor_ref },
-      Date:        { value: bill.date },
-      Description: { value: bill.description },
-      BranchID:    { value: bill.financial_branch },
-      Hold:        { value: true },
-      custom: {
-        Document: {
-          AttributeBILLTYPE: { type: "CustomStringField", value: bill.request_category ?? "El Nido Go & VIP" },
-          AttributePPMTYPE:  { type: "CustomStringField", value: bill.payment_or_liquidation ?? "Payment Request" },
-        },
+}, userCookie: string | null | undefined) {
+  const cookie = ensureCookie(userCookie);
+  const body: Record<string, unknown> = {
+    Type:        { value: "Bill" },
+    CurrencyID:  { value: bill.currency ?? "TWD" },
+    CashAccount: { value: bill.cash_account },
+    Vendor:      { value: bill.vendor },
+    VendorRef:   { value: bill.vendor_ref },
+    Date:        { value: bill.date },
+    Description: { value: bill.description },
+    BranchID:    { value: bill.financial_branch },
+    Hold:        { value: true },
+    custom: {
+      Document: {
+        AttributeBILLTYPE: { type: "CustomStringField", value: bill.request_category ?? "El Nido Go & VIP" },
+        AttributePPMTYPE:  { type: "CustomStringField", value: bill.payment_or_liquidation ?? "Payment Request" },
       },
-      Details: bill.lines.map((l) => ({
-        BranchID:               { value: bill.financial_branch },
-        Account:                { value: l.account },
-        Subaccount:             { value: l.sub_account.replace(/-/g, "") },
-        Qty:                    { value: l.quantity },
-        UnitCost:               { value: l.unit_cost },
-        Amount:                 { value: l.amount },
-        TransactionDescription: { value: l.transaction_desc },
-      })),
-    };
-    // Step 1: create with Hold:true to ensure CurrencyID and Details are accepted
-    const res = await fetch(`${API}/Bill?$expand=Details`, {
+    },
+    Details: bill.lines.map((l) => ({
+      BranchID:               { value: bill.financial_branch },
+      Account:                { value: l.account },
+      Subaccount:             { value: l.sub_account.replace(/-/g, "") },
+      Qty:                    { value: l.quantity },
+      UnitCost:               { value: l.unit_cost },
+      Amount:                 { value: l.amount },
+      TransactionDescription: { value: l.transaction_desc },
+    })),
+  };
+
+  const res = await fetch(`${API}/Bill?$expand=Details`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) throw new AcuSessionRequiredError();
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`AP push failed (${res.status}): ${text.slice(0, 400)}`);
+  }
+  const created = await res.json();
+
+  const refNbr = created?.ReferenceNbr?.value;
+  if (refNbr) {
+    const r2 = await fetch(`${API}/Bill`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        Type:         { value: "Bill" },
+        ReferenceNbr: { value: refNbr },
+        Vendor:       { value: bill.vendor },
+        Hold:         { value: false },
+      }),
     });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`AP push failed (${res.status}): ${text.slice(0, 400)}`);
-    }
-    const created = await res.json();
-
-    // Step 2: release (Hold:false)
-    const refNbr = created?.ReferenceNbr?.value;
-    if (refNbr) {
-      await fetch(`${API}/Bill`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", Cookie: cookie },
-        body: JSON.stringify({
-          Type:        { value: "Bill" },
-          ReferenceNbr:{ value: refNbr },
-          Vendor:      { value: bill.vendor },
-          Hold:        { value: false },
-        }),
-      });
-    }
-    return created;
-  } finally {
-    await logout(cookie);
+    if (r2.status === 401) throw new AcuSessionRequiredError();
   }
+  return created;
 }

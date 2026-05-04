@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { Trash2, X, Plus } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { erpFetch } from "@/lib/erp-fetch";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -333,7 +334,7 @@ export default function BillDetailPage() {
         };
       });
 
-      const erpRes = await fetch("/api/erp/ap", {
+      const erpRes = await erpFetch("/api/erp/ap", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -375,7 +376,7 @@ export default function BillDetailPage() {
           if (guid) fd.append("guid", guid);
           attachments.forEach((f) => fd.append("files", f));
           console.log("[Confirm] sending to /api/erp/ap/files, refNbr=", refNbr, "guid=", guid);
-          const fres = await fetch("/api/erp/ap/files", { method: "POST", body: fd });
+          const fres = await erpFetch("/api/erp/ap/files", { method: "POST", body: fd });
           const fdata = await fres.json();
           console.log("[Confirm] /api/erp/ap/files response:", fdata);
           if (!fdata.success) {
@@ -417,7 +418,7 @@ export default function BillDetailPage() {
       fd.append("refNbr", acuRefNbr);
       attachments.forEach((f) => fd.append("files", f));
       console.log("[UploadERP] sending POST /api/erp/ap/files");
-      const res = await fetch("/api/erp/ap/files", { method: "POST", body: fd });
+      const res = await erpFetch("/api/erp/ap/files", { method: "POST", body: fd });
       const data = await res.json();
       console.log("[UploadERP] response:", data);
       if (!data.success) {

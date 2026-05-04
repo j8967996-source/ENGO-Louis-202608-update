@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Trash2, ChevronDown, ClipboardList, Receipt, FileText, CalendarCheck, Wallet } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { erpFetch } from "@/lib/erp-fetch";
+import { useUserMap } from "@/lib/use-user-map";
 import { formatDateTime } from "@/lib/utils";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -54,7 +56,7 @@ export interface BookingData {
   flights: { id: string; flight_time: string | null }[];
   guests: { id: string; is_cancelled: boolean }[];
   updated_at?: string | null;
-  updated_by_name?: string | null;
+  updated_by?: string | null;
 }
 
 export default function BookingDetailPage() {
@@ -67,6 +69,7 @@ export default function BookingDetailPage() {
   const supabase = createClient();
 
   const [booking, setBooking] = useState<BookingData | null>(null);
+  const { nameOf } = useUserMap();
   const [loading, setLoading] = useState(!isNew);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -302,7 +305,7 @@ export default function BookingDetailPage() {
         const glLinesWithId = glLines.map((l) => ({ ...l, gl_id: glData.id }));
         await supabase.from("gl_entry_lines").insert(glLinesWithId);
 
-        const erpRes = await fetch("/api/erp/gl", {
+        const erpRes = await erpFetch("/api/erp/gl", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -425,12 +428,15 @@ export default function BookingDetailPage() {
             <h1 className="text-lg font-semibold text-[#111827]">
               {isNew ? "New Booking" : booking?.booking_number}
             </h1>
-            {!isNew && booking?.updated_at && (
-              <span className="text-[10px] text-[#9ca3af]" title={formatDateTime(booking.updated_at)}>
-                Last updated {formatDateTime(booking.updated_at)}
-                {booking.updated_by_name ? ` by ${booking.updated_by_name}` : ""}
-              </span>
-            )}
+            {!isNew && booking?.updated_at && (() => {
+              const editor = nameOf(booking.updated_by);
+              return (
+                <span className="text-[10px] text-[#9ca3af]" title={formatDateTime(booking.updated_at)}>
+                  Last updated {formatDateTime(booking.updated_at)}
+                  {editor ? ` by ${editor}` : ""}
+                </span>
+              );
+            })()}
           </div>
           {booking && (() => {
             const today = new Date().toISOString().slice(0, 10);

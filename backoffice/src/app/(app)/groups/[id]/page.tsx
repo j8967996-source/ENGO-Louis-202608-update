@@ -6,6 +6,7 @@ import { useUnsavedWarning } from "@/hooks/use-unsaved-warning";
 import { checkGuideConflicts, formatConflicts } from "@/lib/guide-conflicts";
 import { Trash2, Users, CalendarDays, BedDouble } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { useUserMap } from "@/lib/use-user-map";
 import { formatDateTime } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -33,7 +34,7 @@ interface GroupData {
   tour_types: { id: string; code: string; name: string } | null;
   group_guides: { id: string; guide_id: string; role: string; guides: { id: string; name: string; calendar_color: string } }[];
   updated_at?: string | null;
-  updated_by_name?: string | null;
+  updated_by?: string | null;
 }
 
 interface GuestRow {
@@ -82,6 +83,7 @@ export default function GroupDetailPage() {
   const supabase = createClient();
 
   const [group, setGroup] = useState<GroupData | null>(null);
+  const { nameOf } = useUserMap();
   const [bookings, setBookings] = useState<BookingSummary[]>([]);
   const [tourTypes, setTourTypes] = useState<TourType[]>([]);
   const [guides, setGuides] = useState<Guide[]>([]);
@@ -276,20 +278,12 @@ export default function GroupDetailPage() {
 
     setSaving(true);
 
-    // 抓當前使用者寫進 audit 欄位
-    const { data: { user: currentUser } } = await supabase.auth.getUser();
-    const currentUserName =
-      currentUser?.user_metadata?.username ||
-      currentUser?.email?.split("@")[0] ||
-      "Unknown";
-
+    // created_by/updated_by 改由 DB trigger 用 auth.uid() 自動填 (audit-fields migration)
     const payload = {
       start_date: form.start_date,
       end_date: form.end_date,
       tour_type_id: form.tour_type_id,
       notes: form.notes || null,
-      updated_by: currentUser?.id ?? null,
-      updated_by_name: currentUserName,
     };
     let groupId = group?.id;
 
@@ -345,12 +339,15 @@ export default function GroupDetailPage() {
           <span className="text-[#e5e7eb]">/</span>
           <div className="flex flex-col">
             <h1 className="text-lg font-semibold text-[#111827]">{isNew ? "New Group" : group?.group_number}</h1>
-            {!isNew && group?.updated_at && (
-              <span className="text-[10px] text-[#9ca3af]" title={formatDateTime(group.updated_at)}>
-                Last updated {formatDateTime(group.updated_at)}
-                {group.updated_by_name ? ` by ${group.updated_by_name}` : ""}
-              </span>
-            )}
+            {!isNew && group?.updated_at && (() => {
+              const editor = nameOf(group.updated_by);
+              return (
+                <span className="text-[10px] text-[#9ca3af]" title={formatDateTime(group.updated_at)}>
+                  Last updated {formatDateTime(group.updated_at)}
+                  {editor ? ` by ${editor}` : ""}
+                </span>
+              );
+            })()}
           </div>
         </div>
         {!isNew && group && (

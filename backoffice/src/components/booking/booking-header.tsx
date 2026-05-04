@@ -229,13 +229,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
     savingRef.current = true;
     setSaving(true);
 
-    // 抓當前使用者, 順手寫進 updated_by 跟 updated_by_name (audit 用)
-    const { data: { user: currentUser } } = await supabase.auth.getUser();
-    const currentUserName =
-      currentUser?.user_metadata?.username ||
-      currentUser?.email?.split("@")[0] ||
-      "Unknown";
-
+    // created_by/updated_by 改由 DB trigger 用 auth.uid() 自動填 (audit-fields migration)
     const payload = {
       start_date: form.start_date,
       end_date: form.end_date,
@@ -246,8 +240,6 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
       group_id: form.group_id || null,
       tour_type_id: form.tour_type_id,
       is_custom: form.is_custom,
-      updated_by: currentUser?.id ?? null,
-      updated_by_name: currentUserName,
     };
 
     let bookingId = booking?.id;

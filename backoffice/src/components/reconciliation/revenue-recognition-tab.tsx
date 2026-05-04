@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { erpFetch } from "@/lib/erp-fetch";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -207,7 +208,7 @@ export function RevenueRecognitionTab() {
           const glLinesWithId = allLines.map((l) => ({ ...l, gl_id: glData.id }));
           await supabase.from("gl_entry_lines").insert(glLinesWithId);
 
-          const erpRes = await fetch("/api/erp/gl", {
+          const erpRes = await erpFetch("/api/erp/gl", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({

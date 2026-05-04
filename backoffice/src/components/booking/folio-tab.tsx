@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { Pencil } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { erpFetch } from "@/lib/erp-fetch";
 import { formatDateTime } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -39,7 +40,6 @@ interface TransactionCode {
   name: string;
   type: string;
 }
-
 
 type ModalType = "payment" | "revenue" | "refund" | "discount" | null;
 
@@ -85,13 +85,10 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
   useEffect(() => {
     // 並行撈所有初始資料 (取代原本各跑各的 .then)
     (async () => {
-      const [, txP, remP, guestP, priceP] = await Promise.all([
-        // folio: fetchFolio 自己會 setLines + setFetchDone
+      const [, txP, guestP, priceP] = await Promise.all([
         fetchFolio(),
         supabase.from("transaction_codes").select("id, code, name, type").eq("active", true).order("code"),
-        supabase.from("sales_remittances").select("id, remittance_number").eq("status", "open").order("remittance_number"),
         supabase.from("guests").select("id").eq("booking_id", booking.id).eq("is_cancelled", false),
-        // 預先撈報價, 避免後面 auto-insert + openModal 各自重撈
         booking.tour_type_id && booking.start_date
           ? supabase
               .from("service_item_prices")
@@ -103,7 +100,6 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
           : Promise.resolve({ data: [] }),
       ]);
       setTxCodes(txP.data || []);
-      setRemittances(remP.data || []);
       const pax = guestP.data?.length || 0;
       setActivePax(pax);
       const matchingPrice = (priceP.data || []).find((p: any) =>
@@ -299,7 +295,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
         await supabase.from("gl_entry_lines").insert(glLines);
 
         // Push to Acumatica ERP
-        const erpRes = await fetch("/api/erp/gl", {
+        const erpRes = await erpFetch("/api/erp/gl", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -367,7 +363,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
         await supabase.from("accounts_payable_lines").insert(apLine);
 
         // Push to Acumatica ERP
-        const erpRes = await fetch("/api/erp/ap", {
+        const erpRes = await erpFetch("/api/erp/ap", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -432,7 +428,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       ];
       await supabase.from("gl_entry_lines").insert(glLines);
 
-      const erpRes = await fetch("/api/erp/gl", {
+      const erpRes = await erpFetch("/api/erp/gl", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

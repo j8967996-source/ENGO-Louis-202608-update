@@ -155,6 +155,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Phase A bridge: 確保 backoffice_users.auth_user_id 對應到 auth.users.id
+    // 之後 audit trigger 用 auth.uid() 抓到的就是 auth.users.id, 可以 JOIN backoffice_users
+    // (用 createClient (supabase service) 是因為 backoffice_users 的 RLS 預設 deny anon)
+    if (boUser && session.user?.id) {
+      // 只有第一次或對不上時才寫, 避免每次 login 都 update
+      const { data: current } = await supabase
+        .from("backoffice_users")
+        .select("auth_user_id")
+        .eq("id", boUser.id)
+        .single();
+      if (!current?.auth_user_id || current.auth_user_id !== session.user.id) {
+        await supabase
+          .from("backoffice_users")
+          .update({ auth_user_id: session.user.id })
+          .eq("id", boUser.id);
+      }
+    }
+
     // (移除舊版「立即 logout Acumatica」邏輯: 浪費 0.5-2s RTT, 而且把之後要打 ERP 用的 session 直接砸掉)
     // Acumatica session cookie 改寫進下面的 acu-session httpOnly cookie 保留, /api/auth/logout 才會清掉
 
