@@ -88,7 +88,8 @@ export function HotelSection({
       const data = await res.json();
       if (data.error) toast.error(`Added but sync failed: ${data.error}`);
       else toast.success("Reservation added & synced");
-    } catch {
+    } catch (e) {
+      console.error("[hotel-section] Cloudbeds sync failed:", e);
       toast.error("Added but sync failed");
     }
     fetchReservations();

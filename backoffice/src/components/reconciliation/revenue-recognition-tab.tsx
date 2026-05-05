@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
+import { DEFAULT_GL_ACCOUNT, DEFAULT_SUB_ACCOUNT } from "@/lib/constants";
 import { useErpProgress } from "@/components/erp-progress-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -185,19 +186,19 @@ export function RevenueRecognitionTab() {
           const isRefund = amt < 0;
           allLines.push({
             branch: "ENGO",
-            account: revTx?.debit_account || "20500",
-            sub_account: revTx?.debit_subaccount || "000-000-000",
+            account: revTx?.debit_account || DEFAULT_GL_ACCOUNT.REVENUE_DEBIT,
+            sub_account: revTx?.debit_subaccount || DEFAULT_SUB_ACCOUNT.THREE_DASH,
             debit_amount: isRefund ? null : amt,
             credit_amount: isRefund ? Math.abs(amt) : null,
             transaction_desc: `${row.booking_number} ${payDate} ${p.transaction_codes?.name || ""}`.trim(),
             folio_line_id: p.id,
           });
         }
-        // Cr 40120 — one per booking
+        // Cr REVENUE_CREDIT — one per booking
         allLines.push({
           branch: "ENGO",
-          account: revTx?.credit_account || "40120",
-          sub_account: revTx?.credit_subaccount || "000-000-000",
+          account: revTx?.credit_account || DEFAULT_GL_ACCOUNT.REVENUE_CREDIT,
+          sub_account: revTx?.credit_subaccount || DEFAULT_SUB_ACCOUNT.THREE_DASH,
           debit_amount: null,
           credit_amount: bookingDelta,
           transaction_desc: `${row.booking_number} Revenue`,

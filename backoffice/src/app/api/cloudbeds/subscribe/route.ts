@@ -15,7 +15,9 @@ async function getPropertyIds(apiKey: string, baseUrl: string): Promise<string[]
     if (data.success && data.data?.length > 0) {
       return data.data.map((h: any) => String(h.propertyID));
     }
-  } catch {}
+  } catch (e) {
+    console.error("[cloudbeds/subscribe] getPropertyIds failed:", e);
+  }
   return [];
 }
 
@@ -114,7 +116,9 @@ export async function GET() {
       if (data.success && data.data) {
         allWebhooks.push(...(Array.isArray(data.data) ? data.data : [data.data]));
       }
-    } catch {}
+    } catch (e) {
+      console.error(`[cloudbeds/subscribe] getWebhooks failed for property ${pid}:`, e);
+    }
   }
 
   return NextResponse.json({ success: true, data: allWebhooks });

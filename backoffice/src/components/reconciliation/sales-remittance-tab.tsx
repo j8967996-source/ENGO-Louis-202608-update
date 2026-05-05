@@ -124,7 +124,8 @@ export function SalesRemittanceTab() {
       setMatchedIds(new Set());
       setUnmatchedIds(new Set());
       toast.success(`Loaded ${dataRows.length} rows from ${file.name}`);
-    } catch {
+    } catch (e) {
+      console.error("[sales-remittance] Excel parse failed:", e);
       toast.error("Failed to read Excel file");
     }
     e.target.value = "";
