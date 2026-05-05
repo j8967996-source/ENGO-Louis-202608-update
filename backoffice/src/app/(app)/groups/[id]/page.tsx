@@ -23,6 +23,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import { HttGroupSection } from "@/components/booking/htt-group-section";
 
 interface GroupData {
   id: string;
@@ -425,6 +426,20 @@ export default function GroupDetailPage() {
           </button>
         </div>
       </div>
+
+      {/* HTT 整團出海訂單 */}
+      {!isNew && group && (
+        <HttGroupSection
+          group={group}
+          bookings={bookings.map((b) => ({
+            id: b.id,
+            booking_number: b.booking_number,
+            representative_name: b.representative_name,
+            guest_count: b.guest_count,
+            guests: b.guests.map((g) => ({ id: g.id, name_en: g.name_en, age: g.age, gender: g.gender })),
+          }))}
+        />
+      )}
 
       {/* Tabs */}
       {!isNew && group && (

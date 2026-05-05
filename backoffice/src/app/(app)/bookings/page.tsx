@@ -50,6 +50,11 @@ export default function BookingsListPage() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [statusFilter, setStatusFilter] = useState("all");
   const [reimbursementFilter, setReimbursementFilter] = useState("all");
+  const [httFilter, setHttFilter] = useState("all");  // all / pushed / not_pushed / draft
+  // 每張 booking 的 HTT push 狀態 (從 htt_pushes 算): { hasPushed, hasDraft, lastNumber }
+  const [httByBooking, setHttByBooking] = useState<
+    Record<string, { hasPushed: boolean; hasDraft: boolean; lastNumber: string | null; lastPushedAt: string | null }>
+  >({});
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -83,6 +88,12 @@ export default function BookingsListPage() {
       const reimbursed = reimbursedSet.has(b.id);
       if (reimbursementFilter === "completed" && !reimbursed) return false;
       if (reimbursementFilter === "not_yet" && reimbursed) return false;
+
+      // HTT 推送狀態篩選 (主管監察用)
+      const httState = httByBooking[b.id];
+      const httPushed = !!httState?.hasPushed;
+      if (httFilter === "pushed" && !httPushed) return false;
+      if (httFilter === "not_pushed" && httPushed) return false;
 
       if (startDate && b.end_date < startDate) return false;
       if (endDate && b.end_date > endDate) return false;
@@ -148,6 +159,29 @@ export default function BookingsListPage() {
       const rset = new Set<string>();
       (allocs || []).forEach((a: any) => rset.add(a.booking_id));
       setReimbursedSet(rset);
+
+      // 撈 htt_pushes 算每張 booking 的推送狀態 (只看 booking-level pushes; group push 不影響此列表)
+      const ids = sorted.map((b: any) => b.id);
+      if (ids.length > 0) {
+        const { data: pushes } = await supabase
+          .from("htt_pushes")
+          .select("booking_id, status, htt_booking_number, pushed_at")
+          .in("booking_id", ids);
+        const map: Record<string, { hasPushed: boolean; hasDraft: boolean; lastNumber: string | null; lastPushedAt: string | null }> = {};
+        (pushes || []).forEach((p: any) => {
+          if (!p.booking_id) return;
+          if (!map[p.booking_id]) map[p.booking_id] = { hasPushed: false, hasDraft: false, lastNumber: null, lastPushedAt: null };
+          const cur = map[p.booking_id];
+          if (p.status === "pushed") {
+            cur.hasPushed = true;
+            if (p.htt_booking_number) cur.lastNumber = p.htt_booking_number;
+            if (p.pushed_at && (!cur.lastPushedAt || p.pushed_at > cur.lastPushedAt)) cur.lastPushedAt = p.pushed_at;
+          } else if (p.status === "draft") {
+            cur.hasDraft = true;
+          }
+        });
+        setHttByBooking(map);
+      }
     }
     setLoading(false);
   }
@@ -232,6 +266,17 @@ export default function BookingsListPage() {
             </SelectContent>
           </Select>
         </div>
+        <div className="space-y-1">
+          <Label className="text-xs">HTT Tour</Label>
+          <Select value={httFilter} onValueChange={(v) => setHttFilter(v ?? "all")}>
+            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All</SelectItem>
+              <SelectItem value="not_pushed">Not pushed</SelectItem>
+              <SelectItem value="pushed">Pushed</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
@@ -248,6 +293,7 @@ export default function BookingsListPage() {
               <TableHead>Guide</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Reimbursement</TableHead>
+              <TableHead>HTT</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -261,7 +307,7 @@ export default function BookingsListPage() {
               ))
             ) : pagedBookings.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={10} className="text-center text-muted-foreground">
+                <TableCell colSpan={11} className="text-center text-muted-foreground">
                   {search.trim() ? `No bookings match "${search}"` : "No bookings found"}
                 </TableCell>
               </TableRow>
@@ -350,6 +396,34 @@ export default function BookingsListPage() {
                             : "bg-red-100 text-red-600 border-transparent"
                         }>
                           {completed ? "Completed" : "Not yet"}
+                        </Badge>
+                      );
+                    })()}
+                  </TableCell>
+                  <TableCell>
+                    {(() => {
+                      const s = httByBooking[b.id];
+                      if (s?.hasPushed) {
+                        return (
+                          <Badge
+                            variant="secondary"
+                            className="bg-emerald-100 text-emerald-700 border-transparent font-mono text-[10px]"
+                            title={s.lastPushedAt ? `Pushed at ${s.lastPushedAt}` : undefined}
+                          >
+                            ✓ {s.lastNumber || "Pushed"}
+                          </Badge>
+                        );
+                      }
+                      if (s?.hasDraft) {
+                        return (
+                          <Badge variant="secondary" className="bg-amber-100 text-amber-700 border-transparent text-[10px]">
+                            📝 Draft
+                          </Badge>
+                        );
+                      }
+                      return (
+                        <Badge variant="secondary" className="bg-gray-100 text-gray-500 border-transparent">
+                          Not pushed
                         </Badge>
                       );
                     })()}

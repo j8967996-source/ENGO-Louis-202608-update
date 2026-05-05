@@ -29,6 +29,7 @@ import { BookingHeader } from "@/components/booking/booking-header";
 import { OrdersTab } from "@/components/booking/orders-tab";
 import { FolioTab } from "@/components/booking/folio-tab";
 import { CostTab } from "@/components/booking/cost-tab";
+import { HttSection } from "@/components/booking/htt-section";
 
 export interface BookingData {
   id: string;
@@ -55,7 +56,7 @@ export interface BookingData {
   }[];
   hotel_reservations: { id: string; reservation_data: any }[];
   flights: { id: string; flight_time: string | null }[];
-  guests: { id: string; is_cancelled: boolean }[];
+  guests: { id: string; name_en: string; name_zh: string | null; age: number | null; gender: string | null; is_cancelled: boolean }[];
   updated_at?: string | null;
   updated_by?: string | null;
 }
@@ -100,7 +101,7 @@ export default function BookingDetailPage() {
     const { data, error } = await supabase
       .from("bookings")
       .select(
-        "*, tour_types(id, code, name), groups(id, group_number, start_date, end_date), booking_guides(id, guide_id, role, guides(id, name, calendar_color)), hotel_reservations(id, reservation_data), flights(id, flight_time), guests(id, is_cancelled)"
+        "*, tour_types(id, code, name), groups(id, group_number, start_date, end_date), booking_guides(id, guide_id, role, guides(id, name, calendar_color)), hotel_reservations(id, reservation_data), flights(id, flight_time), guests(id, name_en, name_zh, age, gender, is_cancelled)"
       )
       .eq("id", id)
       .single();
@@ -752,6 +753,11 @@ export default function BookingDetailPage() {
           </div>
         );
       })()}
+
+      {/* HTT 出海訂單區塊 (status badge or push button) */}
+      {!isNew && booking && (
+        <HttSection booking={booking} />
+      )}
 
       {/* Tabs — only show after booking is saved */}
       {!isNew && booking && (

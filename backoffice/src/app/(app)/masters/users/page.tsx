@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { CrudPage } from "@/components/crud-page";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,6 +12,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import { createClient } from "@/lib/supabase/client";
+import { toast } from "sonner";
+import { Anchor, Trash2, Wifi } from "lucide-react";
 
 interface BackofficeUser {
   id: string;
@@ -18,63 +30,262 @@ interface BackofficeUser {
   display_name: string;
   role: string;
   active: boolean;
+  htt_email: string | null;
 }
 
 export default function UsersPage() {
+  const supabase = createClient();
+  const [me, setMe] = useState<{ id: string; role: string } | null>(null);
+  const [httDialog, setHttDialog] = useState<BackofficeUser | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0); // 設完 HTT 帳號後讓 CrudPage 重抓
+
+  // 抓當前登入者的 backoffice_users row, 用來判斷他能不能改別人的 HTT 帳號
+  useEffect(() => {
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data } = await supabase
+        .from("backoffice_users")
+        .select("id, role")
+        .eq("auth_user_id", user.id)
+        .single();
+      if (data) setMe({ id: data.id, role: data.role });
+    })();
+  }, []);
+
+  const canModifyHtt = (rowId: string) => !!me && (me.role === "admin" || me.id === rowId);
+
   return (
-    <CrudPage<BackofficeUser>
-      title="Backoffice Users"
-      table="backoffice_users"
-      columns={[
-        { key: "username", label: "Username (Acumatica)" },
-        { key: "display_name", label: "Display Name" },
-        {
-          key: "role",
-          label: "Role",
-          render: (r) => (
-            <Badge variant={r.role === "admin" ? "default" : "secondary"}>
-              {r.role}
-            </Badge>
-          ),
-        },
-      ]}
-      defaultValues={{ role: "user", active: true }}
-      orderBy={{ column: "username", ascending: true }}
-      renderForm={(data, onChange) => (
+    <>
+      <CrudPage<BackofficeUser>
+        key={refreshKey}
+        title="Backoffice Users"
+        table="backoffice_users"
+        select="id,username,display_name,role,active,htt_email"
+        columns={[
+          { key: "username", label: "Username (Acumatica)" },
+          { key: "display_name", label: "Display Name" },
+          {
+            key: "role",
+            label: "Role",
+            render: (r) => (
+              <Badge variant={r.role === "admin" ? "default" : "secondary"}>
+                {r.role}
+              </Badge>
+            ),
+          },
+          {
+            key: "htt",
+            label: "HTT 帳號",
+            render: (r) => (
+              <div className="flex items-center gap-2">
+                {r.htt_email ? (
+                  <Badge className="bg-emerald-500 text-white">{r.htt_email}</Badge>
+                ) : (
+                  <span className="text-xs text-[#9ca3af]">未設定</span>
+                )}
+                {canModifyHtt(r.id) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setHttDialog(r)}
+                  >
+                    <Anchor className="mr-1 h-3 w-3" />
+                    {r.htt_email ? "修改" : "設定"}
+                  </Button>
+                )}
+              </div>
+            ),
+          },
+        ]}
+        defaultValues={{ role: "user", active: true }}
+        orderBy={{ column: "username", ascending: true }}
+        renderForm={(data, onChange) => (
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label>Username (must match Acumatica login)</Label>
+              <Input
+                value={data.username || ""}
+                onChange={(e) => onChange("username", e.target.value)}
+                placeholder="e.g. john.doe"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label>Display Name</Label>
+              <Input
+                value={data.display_name || ""}
+                onChange={(e) => onChange("display_name", e.target.value)}
+                placeholder="e.g. John Doe"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label>Role</Label>
+              <Select
+                value={data.role || "user"}
+                onValueChange={(v) => onChange("role", v ?? "user")}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="admin">Admin</SelectItem>
+                  <SelectItem value="user">User</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <p className="text-xs text-[#9ca3af]">
+              HTT 出海帳號在這裡建立完使用者後, 從表格右側的「設定」按鈕填入。
+            </p>
+          </div>
+        )}
+      />
+
+      {httDialog && (
+        <HttCredentialsDialog
+          user={httDialog}
+          onClose={() => setHttDialog(null)}
+          onSaved={() => {
+            setHttDialog(null);
+            setRefreshKey((k) => k + 1);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function HttCredentialsDialog({
+  user,
+  onClose,
+  onSaved,
+}: {
+  user: BackofficeUser;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [email, setEmail] = useState(user.htt_email ?? "");
+  const [password, setPassword] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+
+  async function handleSave() {
+    // email 跟 password 至少給一個 (允許只更新其中一個)
+    if (!email && !password) {
+      toast.error("Email 或密碼至少要填一個");
+      return;
+    }
+    setSaving(true);
+    const body: { htt_email?: string; htt_password?: string } = {};
+    if (email !== (user.htt_email ?? "")) body.htt_email = email;
+    if (password) body.htt_password = password;
+
+    const res = await fetch(`/api/htt/user-credentials/${user.id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    setSaving(false);
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      toast.error(result.error || "儲存失敗");
+      return;
+    }
+    toast.success("HTT 帳號已更新");
+    onSaved();
+  }
+
+  async function handleTest() {
+    // 先存才能測, 因為測連線是讀 DB 那組帳密
+    setTesting(true);
+    const res = await fetch(`/api/htt/test-connection/${user.id}`, { method: "POST" });
+    setTesting(false);
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || !result.success) {
+      toast.error(result.error || "測試失敗");
+      return;
+    }
+    toast.success(`連線成功! Token 有效到 ${new Date(result.expires_at).toLocaleTimeString("zh-TW")}`);
+  }
+
+  async function handleRemove() {
+    if (!confirm(`確定要清除 ${user.display_name} 的 HTT 帳號?`)) return;
+    setSaving(true);
+    const res = await fetch(`/api/htt/user-credentials/${user.id}`, { method: "DELETE" });
+    setSaving(false);
+    if (!res.ok) {
+      const result = await res.json().catch(() => ({}));
+      toast.error(result.error || "清除失敗");
+      return;
+    }
+    toast.success("HTT 帳號已清除");
+    onSaved();
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-[440px]">
+        <DialogHeader>
+          <DialogTitle>HTT 出海帳號 — {user.display_name}</DialogTitle>
+        </DialogHeader>
         <div className="space-y-4 py-2">
           <div className="space-y-2">
-            <Label>Username (must match Acumatica login)</Label>
+            <Label>HTT Email</Label>
             <Input
-              value={data.username || ""}
-              onChange={(e) => onChange("username", e.target.value)}
-              placeholder="e.g. john.doe"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="user@hhgroup.ph"
+              autoComplete="off"
             />
           </div>
           <div className="space-y-2">
-            <Label>Display Name</Label>
+            <Label>HTT 密碼</Label>
             <Input
-              value={data.display_name || ""}
-              onChange={(e) => onChange("display_name", e.target.value)}
-              placeholder="e.g. John Doe"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={user.htt_email ? "(留空則不變更密碼)" : "輸入 HTT 密碼"}
+              autoComplete="new-password"
             />
-          </div>
-          <div className="space-y-2">
-            <Label>Role</Label>
-            <Select
-              value={data.role || "user"}
-              onValueChange={(v) => onChange("role", v ?? "user")}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="admin">Admin</SelectItem>
-                <SelectItem value="user">User</SelectItem>
-              </SelectContent>
-            </Select>
+            <p className="text-xs text-[#9ca3af]">
+              密碼會以 AES-256 加密存資料庫, 不會以明文儲存。
+            </p>
           </div>
         </div>
-      )}
-    />
+        <DialogFooter className="flex items-center justify-between sm:justify-between">
+          <div className="flex gap-2">
+            {user.htt_email ? (
+              <Button
+                variant="outline"
+                onClick={handleRemove}
+                disabled={saving || testing}
+                className="text-red-600 hover:bg-red-50"
+              >
+                <Trash2 className="mr-1 h-4 w-4" />
+                清除
+              </Button>
+            ) : null}
+            {user.htt_email && (
+              <Button
+                variant="outline"
+                onClick={handleTest}
+                disabled={saving || testing}
+              >
+                <Wifi className="mr-1 h-4 w-4" />
+                {testing ? "測試中…" : "測試連線"}
+              </Button>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={onClose} disabled={saving || testing}>
+              取消
+            </Button>
+            <Button onClick={handleSave} disabled={saving || testing}>
+              {saving ? "儲存中…" : "儲存"}
+            </Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
