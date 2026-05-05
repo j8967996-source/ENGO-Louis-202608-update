@@ -276,6 +276,8 @@ export default function ServiceItemsPage() {
         { column: "subcategory", ascending: true },
         { column: "code", ascending: true },
       ]}
+      searchFields={["code", "name", "category", "subcategory"]}
+      searchPlaceholder="Search code / name / category..."
       renderForm={(data, onChange) => (
         <ServiceItemForm data={data} onChange={onChange} />
       )}

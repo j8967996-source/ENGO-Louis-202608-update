@@ -62,6 +62,8 @@ export default function TransactionCodesPage() {
       ]}
       defaultValues={{ type: "revenue", active: true }}
       orderBy={{ column: "code", ascending: true }}
+      searchFields={["code", "name", "type"]}
+      searchPlaceholder="Search code / name / type..."
       renderForm={(data, onChange) => (
         <div className="space-y-4 py-2">
           <div className="grid grid-cols-2 gap-4">

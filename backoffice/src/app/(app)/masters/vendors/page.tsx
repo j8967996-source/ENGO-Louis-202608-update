@@ -32,6 +32,8 @@ export default function VendorsPage() {
         active: true,
       }}
       orderBy={{ column: "vendor", ascending: true }}
+      searchFields={["vendor", "vendor_name", "description"]}
+      searchPlaceholder="Search vendor / name / description..."
       renderForm={(data, onChange) => (
         <div className="space-y-4 py-2">
           <div className="grid grid-cols-2 gap-4">

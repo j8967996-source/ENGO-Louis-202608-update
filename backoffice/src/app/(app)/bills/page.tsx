@@ -12,6 +12,8 @@ import {
 } from "@/components/ui/table";
 import { toast } from "sonner";
 
+const PAGE_SIZE = 50;
+
 interface Bill {
   id: string;
   bill_no: string;
@@ -35,8 +37,11 @@ export default function BillsListPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [page, setPage] = useState(0);
 
   useEffect(() => { fetchBills(); }, []);
+  // 任何 filter 改了就跳回第一頁, 不然會卡在空頁
+  useEffect(() => { setPage(0); }, [search, typeFilter, statusFilter, startDate, endDate]);
 
   async function fetchBills() {
     setLoading(true);
@@ -68,6 +73,9 @@ export default function BillsListPage() {
     }
     return true;
   });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pagedBills = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
   return (
     <div className="space-y-5">
@@ -134,7 +142,7 @@ export default function BillsListPage() {
               <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground py-6">Loading...</TableCell></TableRow>
             ) : filtered.length === 0 ? (
               <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground py-6">No bills</TableCell></TableRow>
-            ) : filtered.map((b) => (
+            ) : pagedBills.map((b) => (
               <TableRow key={b.id} className="cursor-pointer hover:bg-[#f9fafb]">
                 <TableCell>
                   <a href={`/bills/${b.id}`} className="font-medium text-[#74a2b4] hover:underline">
@@ -164,6 +172,34 @@ export default function BillsListPage() {
           </TableBody>
         </Table>
       </div>
+
+      {!loading && filtered.length > PAGE_SIZE && (
+        <div className="flex items-center justify-between text-sm text-[#6b7280]">
+          <span>
+            {page * PAGE_SIZE + 1}-{Math.min((page + 1) * PAGE_SIZE, filtered.length)} / {filtered.length}
+            {search.trim() ? ` (符合 "${search}")` : ""}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              disabled={page === 0}
+              className="rounded-md border border-[#e5e7eb] px-3 py-1 text-sm hover:bg-[#f3f4f6] disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              ← Prev
+            </button>
+            <span className="px-2 text-xs text-[#9ca3af]">
+              {page + 1} / {totalPages}
+            </span>
+            <button
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              disabled={page >= totalPages - 1}
+              className="rounded-md border border-[#e5e7eb] px-3 py-1 text-sm hover:bg-[#f3f4f6] disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Next →
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

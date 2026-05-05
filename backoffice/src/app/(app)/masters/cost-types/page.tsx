@@ -24,6 +24,8 @@ export default function CostTypesPage() {
       ]}
       defaultValues={{ active: true }}
       orderBy={{ column: "cost_type", ascending: true }}
+      searchFields={["cost_type", "debit_account", "debit_sub_account"]}
+      searchPlaceholder="Search cost type / account..."
       renderForm={(data, onChange) => (
         <div className="space-y-4 py-2">
           <div className="space-y-2">

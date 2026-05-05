@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
-import { Trash2, Pencil } from "lucide-react";
+import { useEffect, useMemo, useState, useCallback } from "react";
+import { Trash2, Pencil, Search, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -39,6 +40,13 @@ interface CrudPageProps<T extends { id: string }> {
   ) => React.ReactNode;
   defaultValues?: Partial<T>;
   orderBy?: { column: string; ascending?: boolean } | { column: string; ascending?: boolean }[];
+  // 權限 gate, 預設都能 (向後相容)。沒權限時對應的按鈕會藏起來
+  canCreate?: boolean;
+  canEdit?: boolean;
+  canDelete?: boolean;
+  // 搜尋: 預設關掉, 帶 string[] 開啟並指定要搜哪些欄位 (key 同 columns); 帶 true 用 columns.key
+  searchFields?: (keyof T | string)[] | true;
+  searchPlaceholder?: string;
 }
 
 export function CrudPage<T extends { id: string; active?: boolean }>({
@@ -49,6 +57,11 @@ export function CrudPage<T extends { id: string; active?: boolean }>({
   renderForm,
   defaultValues = {},
   orderBy = { column: "created_at", ascending: false },
+  canCreate = true,
+  canEdit = true,
+  canDelete = true,
+  searchFields,
+  searchPlaceholder,
 }: CrudPageProps<T>) {
   const supabase = createClient();
   const [rows, setRows] = useState<T[]>([]);
@@ -58,8 +71,30 @@ export function CrudPage<T extends { id: string; active?: boolean }>({
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<T | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
 
   const orderByArr = Array.isArray(orderBy) ? orderBy : [orderBy];
+
+  // 搜尋啟用條件: searchFields 有指定就開. 預設不開避免影響沒搜尋需求的頁面 layout.
+  const searchEnabled = !!searchFields;
+  const effectiveSearchFields = useMemo<string[]>(() => {
+    if (searchFields === true) return columns.map((c) => c.key);
+    if (Array.isArray(searchFields)) return searchFields.map(String);
+    return [];
+  }, [searchFields, columns]);
+
+  const filteredRows = useMemo(() => {
+    if (!searchEnabled) return rows;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) =>
+      effectiveSearchFields.some((field) => {
+        const val = (row as Record<string, unknown>)[field];
+        if (val == null) return false;
+        return String(val).toLowerCase().includes(q);
+      })
+    );
+  }, [rows, searchEnabled, searchQuery, effectiveSearchFields]);
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -152,16 +187,44 @@ export function CrudPage<T extends { id: string; active?: boolean }>({
     }
   }
 
+  const hasQuery = searchEnabled && searchQuery.trim().length > 0;
+
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <h1 className="text-lg font-semibold text-[#111827]">{title}</h1>
-        <button
-          onClick={openNew}
-          className="rounded-lg bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#628d9e]"
-        >
-          + Add New
-        </button>
+        <div className="flex items-center gap-2">
+          {searchEnabled && (
+            <div className="relative w-72 md:w-96">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9ca3af]" />
+              <Input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={searchPlaceholder ?? `Search ${title.toLowerCase()}...`}
+                className="pl-9 pr-8"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#9ca3af] hover:bg-[#f3f4f6] hover:text-[#6b7280]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+          {canCreate && (
+            <button
+              onClick={openNew}
+              className="rounded-lg bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#628d9e]"
+            >
+              + Add New
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
@@ -185,17 +248,19 @@ export function CrudPage<T extends { id: string; active?: boolean }>({
                   Loading...
                 </TableCell>
               </TableRow>
-            ) : rows.length === 0 ? (
+            ) : filteredRows.length === 0 ? (
               <TableRow>
                 <TableCell
                   colSpan={columns.length + 2}
                   className="text-center text-muted-foreground"
                 >
-                  No records found
+                  {hasQuery
+                    ? `No matches for "${searchQuery}"`
+                    : "No records found"}
                 </TableCell>
               </TableRow>
             ) : (
-              rows.map((row) => (
+              filteredRows.map((row) => (
                 <TableRow key={row.id}>
                   {columns.map((col) => (
                     <TableCell key={col.key}>
@@ -217,21 +282,25 @@ export function CrudPage<T extends { id: string; active?: boolean }>({
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => openEdit(row)}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-red-400 hover:text-red-600 hover:bg-red-50"
-                        onClick={() => setDeleteTarget(row)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                      {canEdit && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openEdit(row)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                      {canDelete && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-red-400 hover:text-red-600 hover:bg-red-50"
+                          onClick={() => setDeleteTarget(row)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
