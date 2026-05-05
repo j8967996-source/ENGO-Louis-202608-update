@@ -61,7 +61,7 @@ interface HttPush {
   id: string;
   booking_id: string | null;
   group_id: string | null;
-  status: "draft" | "pushed";
+  status: "draft" | "pushing" | "pushed" | "pushed_partial";
   htt_booking_id: string | null;
   htt_booking_number: string | null;
   tour_date: string;
@@ -128,7 +128,8 @@ export function HttSection({ booking }: { booking: BookingProps }) {
   }, []);
 
   async function handleDelete(p: HttPush) {
-    const isPushed = p.status === "pushed";
+    // pushed_partial 也算「HTT 端有 booking」, delete 訊息要走同一條
+    const isPushed = p.status === "pushed" || p.status === "pushed_partial";
     const msg = isPushed
       ? `Remove this ENGO record? (Only deletes from ENGO — HTT booking ${p.htt_booking_number || ""} is unchanged)`
       : `Delete this draft tour (${p.tour_date} · ${p.route_name || "?"})?`;
@@ -165,9 +166,11 @@ export function HttSection({ booking }: { booking: BookingProps }) {
     return res.ok;
   }
 
-  // 進頁面自動同步: 已 pushed 的全部背景跑一次, 跑完 refetch 拿最新 actual_state
+  // 進頁面自動同步: pushed + pushed_partial 都背景跑一次 (partial 尤其需要), 跑完 refetch
   useEffect(() => {
-    const pushedIds = pushes.filter((p) => p.status === "pushed").map((p) => p.id);
+    const pushedIds = pushes
+      .filter((p) => p.status === "pushed" || p.status === "pushed_partial")
+      .map((p) => p.id);
     if (pushedIds.length === 0) return;
     let cancelled = false;
     (async () => {
@@ -245,19 +248,24 @@ function PushCard({
   onPush: () => void;
   onSync: () => void;
 }) {
-  const isPushed = p.status === "pushed";
+  // status 共四態: draft / pushing / pushed / pushed_partial
+  const isPartial = p.status === "pushed_partial";
+  const isPushing = p.status === "pushing";
+  const isPushed = p.status === "pushed" || isPartial;     // 「HTT 端有 booking」
   const a = p.htt_actual_state;
   const httDeleted = isPushed && (a?.missing || !!a?.deleted_at);
   const paxMismatch = isPushed && a && !a.missing && a.guest_count !== null && a.guest_count !== undefined && p.pax_count !== null && a.guest_count !== p.pax_count;
   const statusOnHold = isPushed && a?.status === "On Hold";
 
-  const statusLabel = isPushed ? "Pushed" : "Draft";
+  const statusLabel = isPushing ? "Pushing…" : isPartial ? "Pushed (Partial)" : isPushed ? "Pushed" : "Draft";
   const pax = p.pax_count ?? p.guests.length;
 
   return (
     <div
       className={`rounded-md border border-l-4 bg-white ${
         httDeleted ? "border-l-red-500"
+        : isPartial ? "border-l-orange-500"
+        : isPushing ? "border-l-blue-500"
         : isPushed ? "border-l-emerald-500"
         : "border-l-amber-500"
       }`}
@@ -289,7 +297,12 @@ function PushCard({
           </div>
           {/* 下排: 次要 — status / type / audit */}
           <div className="mt-0.5 text-xs text-[#6b7280] truncate">
-            <span className={isPushed ? "text-emerald-700 font-medium" : "text-amber-700 font-medium"}>{statusLabel}</span>
+            <span className={
+              isPushing ? "text-blue-700 font-medium"
+              : isPartial ? "text-orange-700 font-medium"
+              : isPushed ? "text-emerald-700 font-medium"
+              : "text-amber-700 font-medium"
+            }>{statusLabel}</span>
             <span className="mx-2 text-[#d1d5db]">·</span>
             <span
               className={
@@ -317,13 +330,19 @@ function PushCard({
 
         {/* Actions 浮右 */}
         <div className="flex items-center gap-1 shrink-0">
-          {!isPushed && (
+          {/* draft: 可編輯 / 刪 / 推 */}
+          {!isPushed && !isPushing && (
             <>
               <Button size="sm" variant="outline" onClick={onEdit}><Pencil className="mr-1 h-3 w-3" />Edit</Button>
               <Button size="sm" variant="outline" className="text-red-600" onClick={onDelete}><Trash2 className="mr-1 h-3 w-3" />Delete</Button>
               <Button size="sm" onClick={onPush}><Send className="mr-1 h-3 w-3" />Push</Button>
             </>
           )}
+          {/* pushing: 鎖死, 等狀態定下來 */}
+          {isPushing && (
+            <span className="text-xs font-medium text-blue-600 px-2">Pushing…</span>
+          )}
+          {/* pushed / pushed_partial: 可 sync; httDeleted 才允許 cleanup */}
           {isPushed && (
             <Button size="sm" variant="outline" onClick={onSync} title="Sync from HTT">
               <RefreshCw className="h-3 w-3" />
@@ -338,7 +357,7 @@ function PushCard({
       </div>
 
       {/* 警告 row */}
-      {(httDeleted || paxMismatch || statusOnHold) && (
+      {(httDeleted || paxMismatch || statusOnHold || isPartial) && (
         <div className="px-4 pb-2 pt-1 border-t border-[#f3f4f6] flex flex-wrap items-center gap-x-3 text-xs">
           <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" />
           {httDeleted && (
@@ -353,6 +372,9 @@ function PushCard({
           )}
           {statusOnHold && (
             <span className="text-amber-700">HTT 那邊還在 On Hold 沒 release</span>
+          )}
+          {isPartial && (
+            <span className="text-orange-700 font-medium">部分推送 — HTT booking 已建但 guests 失敗, 請去 HTT 後台補 guests 或刪 booking 重來</span>
           )}
         </div>
       )}

@@ -1,13 +1,16 @@
-// 把 draft push 到 HTT, status: draft → pushed
+// 把 draft push 到 HTT.
 //
-// 流程:
-//   1. 載入 htt_pushes record (必須 status='draft')
-//   2. 拿 user 的 HTT token
-//   3. 撈 price_conditions 算金額
-//   4. 撈 route name + default_lagoon_fee
-//   5. 建 HTT booking header (status="Open" 直接送出, 不經 On Hold)
-//   6. 建 HTT guests
-//   7. 更新 htt_pushes: status='pushed', htt_booking_id, htt_booking_number, ...
+// 狀態機:
+//   draft  → atomic claim → pushing  (race lock; 同一 draft 被同時點兩次只會有一個過)
+//   pushing → revert      → draft    (HTT 還沒被改動的失敗 (token/lookup/header))
+//   pushing → mid-flight write of htt_booking_id (header 已建好, guests 還沒)
+//   pushing → pushed_partial         (header 建好但 guests 失敗 — 需要人工去 HTT 處理)
+//   pushing → pushed                 (header + guests + ENGO 寫回 全部成功)
+//
+// 為什麼要這個狀態機:
+//   1. 不加 'pushing' lock → 雙擊或兩個 tab 各自看到 status='draft' 都會打 HTT, 產生兩筆.
+//   2. guests 失敗時 status 留在 draft → user 再按一次又建了一筆 HTT booking.
+//      改成 'pushed_partial' + 寫 htt_booking_id, 不能再 push, 強迫人工處理.
 
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
@@ -23,6 +26,9 @@ import {
   HttCredentialsMissingError,
   type HttGuestInput,
 } from "@/lib/htt";
+
+// 用 ReturnType 推 — 專案的 client 是雙 schema ("public" | "dev"), 不是預設的 "public"
+type Svc = Awaited<ReturnType<typeof createServiceClient>>;
 
 interface PriceCondition {
   scale_from: number;
@@ -42,6 +48,11 @@ interface DraftRow {
   boat_type: string | null;
   is_private: boolean | null;
   guests: { name: string; age: number | null; gender: "M" | "F" | null; source_booking_id?: string | null }[];
+}
+
+// 在 HTT 還沒被動到的失敗 → 把 status 從 'pushing' 還回 'draft', 讓 user 修一修再推.
+async function revertToDraft(svc: Svc, id: string) {
+  await svc.from("htt_pushes").update({ status: "draft" }).eq("id", id).eq("status", "pushing");
 }
 
 export async function POST(
@@ -69,45 +80,74 @@ export async function POST(
 
   const svc = await createServiceClient();
 
-  // 抓 draft
-  const { data: draft, error: dErr } = await svc
+  // === Atomic claim: draft → pushing ===
+  // 只有 status='draft' 的 row 會被 update 成 'pushing'. 兩個並發 request 只會有一個拿到 row.
+  const { data: claimed, error: claimErr } = await svc
     .from("htt_pushes")
-    .select("*")
+    .update({ status: "pushing" })
     .eq("id", id)
-    .single();
-  if (dErr || !draft) {
-    return NextResponse.json({ error: "push not found" }, { status: 404 });
+    .eq("status", "draft")
+    .select("*")
+    .maybeSingle();
+  if (claimErr) {
+    return NextResponse.json({ error: claimErr.message }, { status: 500 });
   }
-  const d = draft as DraftRow;
-  if (d.status !== "draft") {
-    return NextResponse.json({ error: "this push is already pushed to HTT" }, { status: 409 });
+  if (!claimed) {
+    // 沒搶到, 區分是「不存在」還是「狀態不對」
+    const { data: existing } = await svc
+      .from("htt_pushes")
+      .select("status, htt_booking_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (!existing) return NextResponse.json({ error: "push not found" }, { status: 404 });
+    return NextResponse.json(
+      {
+        error: `不能推送, 目前狀態是 '${existing.status}' (僅 'draft' 可推)`,
+        status: existing.status,
+        htt_booking_id: existing.htt_booking_id,
+      },
+      { status: 409 }
+    );
   }
+  const d = claimed as DraftRow;
+
+  // === 從這裡開始, 任何失敗在打 HTT 之前都要 revertToDraft. ===
+
+  // 必填欄位
   if (!d.tour_date || !d.tour_time || !d.route_id || !d.boat_type || d.is_private === null) {
+    await revertToDraft(svc, id);
     return NextResponse.json(
       { error: "draft 缺欄位 (route / boat / private 都必填), 請編輯後再推" },
       { status: 400 }
     );
   }
   if (!Array.isArray(d.guests) || d.guests.length === 0) {
+    await revertToDraft(svc, id);
     return NextResponse.json({ error: "draft 沒名單" }, { status: 400 });
   }
 
-  // 拿 booking_number / group_number 當 payment_reference
-  let paymentReference = "ENGO";
+  // 拿 booking_number / group_number 當 payment_reference (對帳必要 — 沒 number 不能推)
+  let paymentReference: string | null = null;
   if (d.booking_id) {
     const { data: b } = await svc.from("bookings").select("booking_number").eq("id", d.booking_id).single();
-    if (b?.booking_number) paymentReference = b.booking_number;
+    paymentReference = b?.booking_number ?? null;
   } else if (d.group_id) {
     const { data: g } = await svc.from("groups").select("group_number").eq("id", d.group_id).single();
-    if (g?.group_number) paymentReference = g.group_number;
+    paymentReference = g?.group_number ?? null;
+  }
+  if (!paymentReference) {
+    await revertToDraft(svc, id);
+    return NextResponse.json(
+      { error: "找不到 booking_number / group_number, 不能推 (HTT 對帳需要 reference)" },
+      { status: 500 }
+    );
   }
 
-  // Repeater 偵測: 撈同 booking/group 內、tour_date 比這次更早、已 pushed 的紀錄, 收集所有名字
-  // 這次 guest 名字若在歷史名單裡 → is_repeater = "Yes" + etdf_fee = 0
+  // Repeater 偵測: 撈同 booking/group 內、tour_date 比這次更早、已 pushed/pushed_partial 的紀錄
   const earlierQuery = svc
     .from("htt_pushes")
     .select("guests, tour_date")
-    .eq("status", "pushed")
+    .in("status", ["pushed", "pushed_partial"])
     .lt("tour_date", d.tour_date);
   const { data: earlierRows } = d.booking_id
     ? await earlierQuery.eq("booking_id", d.booking_id)
@@ -124,6 +164,7 @@ export async function POST(
   try {
     token = await getValidToken(me.id);
   } catch (e) {
+    await revertToDraft(svc, id);
     if (e instanceof HttCredentialsMissingError) {
       return NextResponse.json({ error: e.message }, { status: 400 });
     }
@@ -154,6 +195,7 @@ export async function POST(
     headers: { apikey: HTT_API_KEY, Authorization: `Bearer ${token}` },
   });
   if (!priceRes.ok) {
+    await revertToDraft(svc, id);
     return NextResponse.json({ error: `抓 price_conditions 失敗 (${priceRes.status})` }, { status: 502 });
   }
   const allPrices: PriceCondition[] = await priceRes.json();
@@ -162,17 +204,19 @@ export async function POST(
     (p) => p.scale_from <= pax && (p.scale_to === null || p.scale_to === undefined || pax <= p.scale_to)
   );
   if (!matched) {
+    await revertToDraft(svc, id);
     return NextResponse.json(
-      { error: `找不到 ${pax} 人 ${tourType}/${d.boat_type} 在 ${d.tour_date} 的 STANDARD 報價` },
+      { error: `找不到 ${pax} 人 ${tourType}/${d.boat_type} 在 ${d.tour_date} 的 ${HTT_PRICELIST_ID} pricelist 報價` },
       { status: 400 }
     );
   }
   const tourRate = matched.price;
   const commission = matched.commission ?? 0;
+  // ETDF: ENGO source 在 HTT 端不收 ETDF (ENGO 自己對導遊收, 不轉嫁 HTT). 全部 0.
   const etdfFee = 0;
   const totalAmount = (tourRate + lagoonFee + etdfFee) * pax;
 
-  // 建 HTT booking header (status="Open" 直接正式送出, 不經過 On Hold)
+  // === 建 HTT booking header (status="Open" 直接正式送出, 不經過 On Hold) ===
   let httBooking;
   try {
     httBooking = await createBookingHeader(token, {
@@ -190,6 +234,7 @@ export async function POST(
       created_by: me.htt_email,
     });
   } catch (e) {
+    await revertToDraft(svc, id);  // header 失敗 → HTT 端沒有資料, 安全 revert
     if (e instanceof HttApiError) {
       return NextResponse.json({ error: `HTT 建 booking 失敗: ${e.message}` }, { status: 502 });
     }
@@ -198,9 +243,19 @@ export async function POST(
   const httBookingId = httBooking.id;
   const httBookingNumber = (httBooking as { booking_number?: string }).booking_number ?? null;
 
-  // 建 HTT guests
+  // === HTT booking 已建好. 立刻 ENGO 寫回 htt_booking_id, 即使後面失敗也能追蹤. ===
+  await svc
+    .from("htt_pushes")
+    .update({
+      htt_booking_id: httBookingId,
+      htt_booking_number: httBookingNumber,
+      route_name: routeName,
+    })
+    .eq("id", id);
+
+  // === 建 HTT guests ===
   // - gender: ENGO 'M'/'F' → HTT 'Male'/'Female' (HTT UI dropdown 對齊)
-  // - is_repeater: 名字在更早 push 出現過 → "Yes" (HTT 端 ETDF 不收費)
+  // - is_repeater: 名字在更早 push 出現過 → "Yes" (HTT 端標記)
   const guestPayload: HttGuestInput[] = d.guests.map((g, idx) => {
     const isRepeater = previousNames.has(g.name.trim().toLowerCase());
     return {
@@ -209,7 +264,7 @@ export async function POST(
       gender: g.gender === "M" ? "Male" : g.gender === "F" ? "Female" : null,
       nationality: DEFAULT_NATIONALITY,
       is_repeater: isRepeater ? "Yes" : null,
-      etdf_fee: isRepeater ? 0 : etdfFee,    // repeater ETDF 免費
+      etdf_fee: etdfFee,    // ENGO source 都 0; HTT 端不收 ETDF
       lagoon_fee: lagoonFee,
       tour_rate: tourRate,
       commission,
@@ -219,11 +274,15 @@ export async function POST(
   try {
     await createBookingGuests(token, httBookingId, guestPayload);
   } catch (e) {
+    // header 已建好但 guests 失敗 → 留 'pushed_partial' (htt_booking_id 已寫回上面),
+    // 不再讓 user push (避免重複建第二筆), 要去 HTT 後台處理 guests 或刪 booking 重來.
+    await svc.from("htt_pushes").update({ status: "pushed_partial" }).eq("id", id);
     if (e instanceof HttApiError) {
       return NextResponse.json(
         {
-          error: `HTT booking ${httBookingId} 已建但 guests 失敗: ${e.message}`,
-          partial_htt_booking_id: httBookingId,
+          error: `HTT booking ${httBookingId} 已建但 guests 失敗: ${e.message} — 請到 HTT 後台補上 guests 或刪 booking 重來`,
+          htt_booking_id: httBookingId,
+          status: "pushed_partial",
         },
         { status: 502 }
       );
@@ -231,15 +290,12 @@ export async function POST(
     throw e;
   }
 
-  // 寫回 htt_pushes
+  // === 全部成功: pushing → pushed + 寫最終 metadata ===
   const now = new Date().toISOString();
   const { data: updated, error: updErr } = await svc
     .from("htt_pushes")
     .update({
       status: "pushed",
-      htt_booking_id: httBookingId,
-      htt_booking_number: httBookingNumber,
-      route_name: routeName,
       pushed_at: now,
       pushed_by: me.username,
       pax_count: pax,
@@ -250,9 +306,10 @@ export async function POST(
     .single();
 
   if (updErr) {
+    // HTT 已成功但 ENGO 最終寫回失敗 — htt_booking_id 已在 mid-flight 寫回, 至少不會孤兒
     return NextResponse.json(
       {
-        error: `HTT 建好了 (${httBookingId}) 但 ENGO 寫回失敗: ${updErr.message}`,
+        error: `HTT 建好了 (${httBookingId}) 但 ENGO 最終寫回失敗: ${updErr.message}`,
         htt_booking_id: httBookingId,
       },
       { status: 500 }

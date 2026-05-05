@@ -88,7 +88,8 @@ export async function PATCH(
 
 // DELETE 規則:
 //   - draft 永遠可刪
-//   - pushed 只有當 sync 偵測到 HTT 端已刪 (htt_actual_state.deleted_at 有值 或 missing)
+//   - pushing 不能刪 (有 push request 進行中, 應該等狀態定下來再決定)
+//   - pushed / pushed_partial 只有當 sync 偵測到 HTT 端已刪 (htt_actual_state.deleted_at 有值 或 missing)
 //     才能刪 — 避免使用者誤刪 ENGO 紀錄但 HTT 那筆還在, 變成失蹤
 export async function DELETE(
   _req: NextRequest,
@@ -107,7 +108,13 @@ export async function DELETE(
     .single();
   if (!current) return NextResponse.json({ error: "push not found" }, { status: 404 });
 
-  if (current.status === "pushed") {
+  if (current.status === "pushing") {
+    return NextResponse.json(
+      { error: "Pushing 中的紀錄不能刪. 等 push 完成 (pushed / pushed_partial) 再說." },
+      { status: 409 }
+    );
+  }
+  if (current.status === "pushed" || current.status === "pushed_partial") {
     const a = current.htt_actual_state as { missing?: boolean; deleted_at?: string | null } | null;
     const httGone = !!a && (a.missing || !!a.deleted_at);
     if (!httGone) {

@@ -172,11 +172,13 @@ export default function BookingsListPage() {
           if (!p.booking_id) return;
           if (!map[p.booking_id]) map[p.booking_id] = { hasPushed: false, hasDraft: false, lastNumber: null, lastPushedAt: null };
           const cur = map[p.booking_id];
-          if (p.status === "pushed") {
+          // pushed_partial: HTT 端有 booking, 列表 filter 上算「pushed」 (細節在詳情頁的 partial 警告 row)
+          if (p.status === "pushed" || p.status === "pushed_partial") {
             cur.hasPushed = true;
             if (p.htt_booking_number) cur.lastNumber = p.htt_booking_number;
             if (p.pushed_at && (!cur.lastPushedAt || p.pushed_at > cur.lastPushedAt)) cur.lastPushedAt = p.pushed_at;
-          } else if (p.status === "draft") {
+          } else if (p.status === "draft" || p.status === "pushing") {
+            // pushing 是 transient race-lock, 算還沒 pushed (filter 上跟 draft 一樣)
             cur.hasDraft = true;
           }
         });

@@ -56,7 +56,12 @@ CREATE TABLE IF NOT EXISTS htt_pushes (
   booking_id         UUID REFERENCES bookings(id) ON DELETE CASCADE,
   group_id           UUID REFERENCES groups(id)   ON DELETE CASCADE,
 
-  status             TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'pushed')),
+  -- 狀態機 (見 push route):
+  --   draft           → 在 ENGO 端可編輯, 還沒打 HTT
+  --   pushing         → 已被 push route atomic-claim, 正在打 HTT (race lock)
+  --   pushed          → HTT booking + guests 都建成功
+  --   pushed_partial  → HTT booking 已建但 guests 失敗 (htt_booking_id 已寫回); 需要人工去 HTT 端處理
+  status             TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'pushing', 'pushed', 'pushed_partial')),
 
   -- 推到 HTT 之後才有 (draft 時 NULL)
   htt_booking_id     TEXT,
@@ -99,6 +104,20 @@ CREATE TABLE IF NOT EXISTS htt_pushes (
 -- 對既有 htt_pushes 表也加這 2 欄 (idempotent, 給已經跑過早期 SQL 的環境用)
 ALTER TABLE htt_pushes ADD COLUMN IF NOT EXISTS htt_synced_at    TIMESTAMPTZ;
 ALTER TABLE htt_pushes ADD COLUMN IF NOT EXISTS htt_actual_state JSONB;
+
+-- 對既有環境: 把 status CHECK 擴成包含 pushing / pushed_partial.
+-- (早期 migration 只有 draft/pushed; 這裡 idempotent 重建一次)
+ALTER TABLE htt_pushes DROP CONSTRAINT IF EXISTS htt_pushes_status_check;
+ALTER TABLE htt_pushes ADD  CONSTRAINT htt_pushes_status_check
+  CHECK (status IN ('draft', 'pushing', 'pushed', 'pushed_partial'));
+
+-- RLS — 跟其他 table 一致的 "Authenticated access" pattern.
+-- 注意: 這是 cookie-auth 的 kill-switch (擋 anon API key 直接戳),
+-- 不是 per-row ACL. App 層用 service client 寫入沒影響.
+ALTER TABLE htt_pushes ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Authenticated access" ON htt_pushes;
+CREATE POLICY "Authenticated access" ON htt_pushes
+  FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
 CREATE INDEX IF NOT EXISTS idx_htt_pushes_booking ON htt_pushes(booking_id) WHERE booking_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_htt_pushes_group   ON htt_pushes(group_id)   WHERE group_id IS NOT NULL;

@@ -46,8 +46,17 @@ export async function POST(
   }
 
   const update: Record<string, string | null> = {};
-  if (htt_email !== undefined) update.htt_email = htt_email || null;
+  if (htt_email !== undefined) {
+    if (htt_email !== null && (typeof htt_email !== "string" || htt_email.length > 320)) {
+      return NextResponse.json({ error: "htt_email 格式不合法" }, { status: 400 });
+    }
+    update.htt_email = htt_email || null;
+  }
   if (htt_password !== undefined && htt_password !== "") {
+    // 密碼長度 cap — 避免拿超大字串去 encrypt 消耗 server CPU/記憶體
+    if (typeof htt_password !== "string" || htt_password.length > 256) {
+      return NextResponse.json({ error: "htt_password 長度不合法 (最多 256 字元)" }, { status: 400 });
+    }
     try {
       update.htt_password_encrypted = encrypt(htt_password);
     } catch (e) {

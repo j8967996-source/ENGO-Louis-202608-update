@@ -22,7 +22,6 @@ export const HTT_COMPANY_ID = "4101d579-c16b-477a-a858-e20f788c617b";
 export const HTT_SOURCE_ID = "a8f60238-698c-4fcb-a7f6-341426a695e2"; // ENGO source
 // ENGO source 對應的 pricelist (TA = Travel Agency 旅行社價)
 export const HTT_PRICELIST_ID = "TA";
-export const HTT_WEBMAYA_TRANSACTION_CODE_ID = "1e74d106-a021-450b-9630-9fa4f666a711";
 
 // 過期前 5 分鐘就 refresh, 避免打到一半剛好過期
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;

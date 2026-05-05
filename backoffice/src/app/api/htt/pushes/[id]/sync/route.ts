@@ -42,7 +42,8 @@ export async function POST(
     .eq("id", id)
     .single();
   if (pErr || !push) return NextResponse.json({ error: "push not found" }, { status: 404 });
-  if (push.status !== "pushed" || !push.htt_booking_id) {
+  // pushed 跟 pushed_partial 都需要 sync — partial 尤其要 (確認 HTT 端 guests 補了沒)
+  if (!["pushed", "pushed_partial"].includes(push.status) || !push.htt_booking_id) {
     return NextResponse.json({ error: "draft 還沒推, 不用同步" }, { status: 400 });
   }
 
