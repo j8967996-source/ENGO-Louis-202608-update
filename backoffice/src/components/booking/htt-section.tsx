@@ -307,8 +307,8 @@ function PushCard({
             <span
               className={
                 p.is_private
-                  ? "inline-block rounded-full bg-slate-700 text-white text-[9px] font-semibold uppercase tracking-wider px-2 py-[1px]"
-                  : "inline-block rounded-full bg-slate-200 text-slate-600 text-[9px] font-semibold uppercase tracking-wider px-2 py-[1px]"
+                  ? "inline-block rounded-full bg-[#1a5c4e] text-white text-[9px] font-semibold uppercase tracking-wider px-2 py-[1px]"
+                  : "inline-block rounded-full bg-[#e8f5f1] text-[#1a5c4e] text-[9px] font-semibold uppercase tracking-wider px-2 py-[1px]"
               }
             >
               {p.is_private ? "Private" : "Group"}
