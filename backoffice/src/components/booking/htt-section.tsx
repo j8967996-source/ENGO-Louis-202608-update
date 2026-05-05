@@ -272,10 +272,17 @@ function PushCard({
     >
       {/* Grid: [Tour 字母 80px][主資訊 1fr][actions auto] 對齊整齊 */}
       <div className="grid grid-cols-[72px_1fr_auto] items-center gap-4 px-4 py-3">
-        {/* 大寫 Tour 字母 */}
+        {/* 大寫 Tour 字母 + Private/Group 色塊 (放這裡確保不被 truncate 影響) */}
         <div className="text-center">
           <div className="text-[10px] uppercase tracking-widest text-[#9ca3af]">Tour</div>
           <div className="text-3xl font-bold text-[#74a2b4] leading-tight">{p.route_name || "—"}</div>
+          <div
+            className={`mt-1 inline-block rounded-full text-[9px] font-semibold uppercase tracking-wider px-2 py-[1px] ${
+              p.is_private ? "bg-[#74a2b4]/30 text-[#1a5c4e]" : "bg-[#e8f5f1] text-[#1a5c4e]"
+            }`}
+          >
+            {p.is_private ? "Private" : "Group"}
+          </div>
         </div>
 
         {/* 主資訊兩行 */}
@@ -303,16 +310,6 @@ function PushCard({
               : isPushed ? "text-emerald-700 font-medium"
               : "text-amber-700 font-medium"
             }>{statusLabel}</span>
-            <span className="mx-2 text-[#d1d5db]">·</span>
-            <span
-              className={
-                p.is_private
-                  ? "inline-block rounded-full bg-[#1a5c4e] text-white text-[9px] font-semibold uppercase tracking-wider px-2 py-[1px]"
-                  : "inline-block rounded-full bg-[#e8f5f1] text-[#1a5c4e] text-[9px] font-semibold uppercase tracking-wider px-2 py-[1px]"
-              }
-            >
-              {p.is_private ? "Private" : "Group"}
-            </span>
             {p.boat_type && (
               <>
                 <span className="mx-2 text-[#d1d5db]">·</span>
