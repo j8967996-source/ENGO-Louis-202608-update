@@ -21,6 +21,7 @@ import {
   HTT_BASE_URL,
   HTT_API_KEY,
   HTT_PRICELIST_ID,
+  HTT_ETDF_FEE_DEFAULT,
   DEFAULT_NATIONALITY,
   HttApiError,
   HttCredentialsMissingError,
@@ -212,9 +213,8 @@ export async function POST(
   }
   const tourRate = matched.price;
   const commission = matched.commission ?? 0;
-  // ETDF: ENGO source 在 HTT 端不收 ETDF (ENGO 自己對導遊收, 不轉嫁 HTT). 全部 0.
-  const etdfFee = 0;
-  const totalAmount = (tourRate + lagoonFee + etdfFee) * pax;
+  // ETDF (見 lib/htt.ts): non-repeater = 400, repeater = 0.
+  // totalAmount 在下面 guest map 一邊跑 etdfFee 一邊累加 (因為每人不同, 不能直接 *pax)
 
   // === 建 HTT booking header (status="Open" 直接正式送出, 不經過 On Hold) ===
   let httBooking;
@@ -255,16 +255,20 @@ export async function POST(
 
   // === 建 HTT guests ===
   // - gender: ENGO 'M'/'F' → HTT 'Male'/'Female' (HTT UI dropdown 對齊)
-  // - is_repeater: 名字在更早 push 出現過 → "Yes" (HTT 端標記)
+  // - is_repeater: 名字在更早 push 出現過 → "Yes" + etdf_fee=0 (出團第二天起的回頭客免 ETDF)
+  // - 非 repeater 一律 400 (即使是第二天才加的新客人)
+  let totalAmount = 0;
   const guestPayload: HttGuestInput[] = d.guests.map((g, idx) => {
     const isRepeater = previousNames.has(g.name.trim().toLowerCase());
+    const etdfFee = isRepeater ? 0 : HTT_ETDF_FEE_DEFAULT;
+    totalAmount += tourRate + lagoonFee + etdfFee;
     return {
       name: g.name,
       age: g.age,
       gender: g.gender === "M" ? "Male" : g.gender === "F" ? "Female" : null,
       nationality: DEFAULT_NATIONALITY,
       is_repeater: isRepeater ? "Yes" : null,
-      etdf_fee: etdfFee,    // ENGO source 都 0; HTT 端不收 ETDF
+      etdf_fee: etdfFee,
       lagoon_fee: lagoonFee,
       tour_rate: tourRate,
       commission,

@@ -23,6 +23,12 @@ export const HTT_SOURCE_ID = "a8f60238-698c-4fcb-a7f6-341426a695e2"; // ENGO sou
 // ENGO source 對應的 pricelist (TA = Travel Agency 旅行社價)
 export const HTT_PRICELIST_ID = "TA";
 
+// El Nido Environmental Development Tax Fund — 固定 PHP 400/人.
+// 出團「第一天」: 全部非 repeater (是第一次出海), 每人都要 400.
+// 出團「第二天起」: 名字跟前一天 push 的某一筆 guest 重複 → is_repeater="Yes", ETDF=0.
+// 非 repeater 即使是第二天也照收 (例: 第二天臨時加新客人).
+export const HTT_ETDF_FEE_DEFAULT = 400;
+
 // 過期前 5 分鐘就 refresh, 避免打到一半剛好過期
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
