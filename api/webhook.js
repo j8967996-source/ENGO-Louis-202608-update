@@ -251,7 +251,9 @@ async function handleEvent(event, client) {
 
   // AI 回覆
   try {
-    const { reply } = await getAIReply(userId, userMessage);
+    const { reply, skip } = await getAIReply(userId, userMessage);
+    // AI 回傳 __SKIP__ 時，完全不傳訊息給客人
+    if (skip) return;
     return client.replyMessage({
       replyToken: event.replyToken,
       messages: [{ type: "text", text: reply }],
