@@ -19,7 +19,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 import { useRole } from "@/components/role-provider";
-import { can } from "@/lib/permissions";
+import { can, canAccessPath } from "@/lib/permissions";
 
 const PAGE_SIZE = 50;
 
@@ -223,12 +223,14 @@ export default function BookingsListPage() {
             />
             <kbd className="absolute right-2 top-1/2 -translate-y-1/2 rounded border border-[#e5e7eb] bg-[#f9fafb] px-1.5 py-0.5 text-[10px] text-[#9ca3af] pointer-events-none">⌘K</kbd>
           </div>
-          <button
-            onClick={gotoNewReimbursement}
-            className="rounded-lg border border-purple-300 bg-white px-4 py-2 text-sm font-medium text-purple-700 hover:bg-purple-50 transition-colors"
-          >
-            + Reimbursement{selected.size > 0 ? ` (${selected.size})` : ""}
-          </button>
+          {canAccessPath(role, "/bills") && (
+            <button
+              onClick={gotoNewReimbursement}
+              className="rounded-lg border border-purple-300 bg-white px-4 py-2 text-sm font-medium text-purple-700 hover:bg-purple-50 transition-colors"
+            >
+              + Reimbursement{selected.size > 0 ? ` (${selected.size})` : ""}
+            </button>
+          )}
           {can(role, "booking.create") && (
             <a
               href="/bookings/new"

@@ -21,7 +21,7 @@ const ROUTE_RULES: { prefix: string; allowed: Role[] }[] = [
   { prefix: "/masters/knowledge-base", allowed: ["admin", "customer_service"] },
   // 其他 masters (tour-types, service-items, pricing, transaction-codes, vendors, hotels, cost-types, templates)
   { prefix: "/masters",                allowed: ["admin", "accountant"] },
-  { prefix: "/bills",                  allowed: ["admin", "accountant"] },
+  { prefix: "/bills",                  allowed: ["admin", "tour_guide", "accountant"] },
   { prefix: "/reconciliation",         allowed: ["admin", "accountant"] },
   // Chat Management: 全角色都能進
   { prefix: "/chat-management",        allowed: ["admin", "tour_guide", "customer_service", "accountant"] },
