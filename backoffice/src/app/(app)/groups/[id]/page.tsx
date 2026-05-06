@@ -135,19 +135,26 @@ export default function GroupDetailPage() {
     const amt = parseFloat(paymentForm.amount);
     if (!amt || amt <= 0) { toast.error("Invalid amount"); return; }
     if (!paymentForm.transaction_code_id) { toast.error("Please select payment method"); return; }
+    // 有 confirm 權限 (admin / accountant) → 直接過帳;
+    // 沒權限 (tour_guide / cs) → 寫 on_hold, 等會計到 booking 詳情按 Confirm
+    const isConfirmer = can(role, "folio.confirm");
     setPaymentSaving(true);
     const { error } = await supabase.from("folio_lines").insert({
       booking_id: paymentTarget.id,
       type: "payment",
       amount: amt,
-      status: "posted",
-      posted_at: new Date().toISOString(),
+      status: isConfirmer ? "posted" : "on_hold",
+      posted_at: isConfirmer ? new Date().toISOString() : null,
       transaction_code_id: paymentForm.transaction_code_id,
       reference_number: paymentForm.reference_number || null,
       description: paymentForm.description || null,
     });
     if (error) toast.error(error.message);
-    else { toast.success("Payment added"); setPaymentTarget(null); fetchGroup(); }
+    else {
+      toast.success(isConfirmer ? "Payment posted" : "已提交, 等會計確認");
+      setPaymentTarget(null);
+      fetchGroup();
+    }
     setPaymentSaving(false);
   }
 
@@ -528,7 +535,7 @@ export default function GroupDetailPage() {
                               )}
                             </div>
                             {b.revenue === 0 && b.payment === 0 ? null : b.balance > 0 ? (
-                              can(role, "folio.confirm") ? (
+                              can(role, "folio.add") ? (
                                 <button
                                   onClick={() => openQuickPayment(b)}
                                   className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1 text-sm font-semibold text-amber-600 hover:bg-amber-100 transition-colors"
