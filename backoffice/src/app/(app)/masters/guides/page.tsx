@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { CrudPage } from "@/components/crud-page";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useRole } from "@/components/role-provider";
+import { can } from "@/lib/permissions";
 import {
   Select,
   SelectContent,
@@ -41,6 +43,9 @@ const COLORS = [
 ];
 
 export default function GuidesPage() {
+  const role = useRole();
+  const canWrite = can(role, "master.guides.write");
+  const canDelete = can(role, "master.guides.delete");
   const [users, setUsers] = useState<BackofficeUser[]>([]);
   useEffect(() => {
     fetch("/api/users/list")
@@ -53,6 +58,9 @@ export default function GuidesPage() {
     <CrudPage<Guide>
       title="Guides"
       table="guides"
+      canCreate={canWrite}
+      canEdit={canWrite}
+      canDelete={canDelete}
       columns={[
         { key: "name", label: "Name" },
         {
@@ -86,6 +94,8 @@ export default function GuidesPage() {
       ]}
       defaultValues={{ role: "guide", calendar_color: "#a8c4cc", active: true, user_id: null }}
       orderBy={{ column: "name", ascending: true }}
+      searchFields={["name", "phone"]}
+      searchPlaceholder="Search name / phone..."
       renderForm={(data, onChange) => (
         <div className="space-y-4 py-2">
           <div className="space-y-2">

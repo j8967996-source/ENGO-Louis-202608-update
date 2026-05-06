@@ -23,6 +23,8 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
 import { Anchor, Trash2, Wifi } from "lucide-react";
+import { ROLES, ROLE_LABELS, can } from "@/lib/permissions";
+import { useRole } from "@/components/role-provider";
 
 interface BackofficeUser {
   id: string;
@@ -35,6 +37,8 @@ interface BackofficeUser {
 
 export default function UsersPage() {
   const supabase = createClient();
+  const role = useRole();
+  const canWrite = can(role, "master.users.write");
   const [me, setMe] = useState<{ id: string; role: string } | null>(null);
   const [httDialog, setHttDialog] = useState<BackofficeUser | null>(null);
   const [refreshKey, setRefreshKey] = useState(0); // 設完 HTT 帳號後讓 CrudPage 重抓
@@ -62,6 +66,9 @@ export default function UsersPage() {
         title="Backoffice Users"
         table="backoffice_users"
         select="id,username,display_name,role,active,htt_email"
+        canCreate={canWrite}
+        canEdit={canWrite}
+        canDelete={canWrite}
         columns={[
           { key: "username", label: "Username (Acumatica)" },
           { key: "display_name", label: "Display Name" },
@@ -70,7 +77,7 @@ export default function UsersPage() {
             label: "Role",
             render: (r) => (
               <Badge variant={r.role === "admin" ? "default" : "secondary"}>
-                {r.role}
+                {ROLE_LABELS[r.role as keyof typeof ROLE_LABELS] ?? r.role}
               </Badge>
             ),
           },
@@ -98,8 +105,10 @@ export default function UsersPage() {
             ),
           },
         ]}
-        defaultValues={{ role: "user", active: true }}
+        defaultValues={{ role: "customer_service", active: true }}
         orderBy={{ column: "username", ascending: true }}
+        searchFields={["username", "display_name", "htt_email"]}
+        searchPlaceholder="Search username / name / email..."
         renderForm={(data, onChange) => (
           <div className="space-y-4 py-2">
             <div className="space-y-2">
@@ -121,17 +130,23 @@ export default function UsersPage() {
             <div className="space-y-2">
               <Label>Role</Label>
               <Select
-                value={data.role || "user"}
-                onValueChange={(v) => onChange("role", v ?? "user")}
+                value={data.role || "customer_service"}
+                onValueChange={(v) => onChange("role", v ?? "customer_service")}
               >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="admin">Admin</SelectItem>
-                  <SelectItem value="user">User</SelectItem>
+                  {ROLES.map((r) => (
+                    <SelectItem key={r} value={r}>
+                      {ROLE_LABELS[r]}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
+              <p className="text-xs text-[#9ca3af]">
+                改完角色後該使用者要重新登入才會生效。
+              </p>
             </div>
             <p className="text-xs text-[#9ca3af]">
               HTT 出海帳號在這裡建立完使用者後, 從表格右側的「設定」按鈕填入。

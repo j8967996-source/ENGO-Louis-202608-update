@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_IDLE_SECONDS } from "@/lib/session";
+import { canAccessPath, isRole } from "@/lib/permissions";
 
 export async function updateSession(request: NextRequest) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -56,6 +57,20 @@ export async function updateSession(request: NextRequest) {
     const url = request.nextUrl.clone();
     url.pathname = "/";
     return NextResponse.redirect(url);
+  }
+
+  // Role-based route guard (用 JWT user_metadata.role, login 時會 sync)
+  // 不擋 login / 不擋未登入 (上面已經處理掉)
+  if (user) {
+    const role = user.user_metadata?.role;
+    const safeRole = isRole(role) ? role : null;
+    if (!canAccessPath(safeRole, request.nextUrl.pathname)) {
+      // 沒權限就導回首頁 (首頁所有角色都進得去)
+      const url = request.nextUrl.clone();
+      url.pathname = "/";
+      url.searchParams.set("forbidden", "1");
+      return NextResponse.redirect(url);
+    }
   }
 
   return supabaseResponse;

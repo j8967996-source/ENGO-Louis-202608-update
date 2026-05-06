@@ -8,6 +8,8 @@ import {
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
+import { useRole } from "@/components/role-provider";
+import { can } from "@/lib/permissions";
 
 interface Group {
   id: string;
@@ -23,6 +25,7 @@ interface Group {
 
 export default function GroupsListPage() {
   const supabase = createClient();
+  const role = useRole();
   const [groups, setGroups] = useState<Group[]>([]);
   const [paxByGroup, setPaxByGroup] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -63,9 +66,11 @@ export default function GroupsListPage() {
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <h1 className="text-lg font-semibold text-[#111827]">Groups</h1>
-        <a href="/groups/new" className="rounded-lg bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#628d9e]">
-          + New Group
-        </a>
+        {can(role, "group.create") && (
+          <a href="/groups/new" className="rounded-lg bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#628d9e]">
+            + New Group
+          </a>
+        )}
       </div>
       <div className="overflow-hidden rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
         <Table>

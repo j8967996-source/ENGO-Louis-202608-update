@@ -17,6 +17,8 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { useRole } from "@/components/role-provider";
+import { can } from "@/lib/permissions";
 import type { BookingData } from "@/app/(app)/bookings/[id]/page";
 
 interface FolioLine {
@@ -46,6 +48,7 @@ type ModalType = "payment" | "revenue" | "refund" | "discount" | null;
 
 export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingData; onRefresh: () => void }) {
   const supabase = createClient();
+  const role = useRole();
   const [lines, setLines] = useState<FolioLine[]>([]);
   const [txCodes, setTxCodes] = useState<TransactionCode[]>([]);
   const [modalType, setModalType] = useState<ModalType>(null);
@@ -628,7 +631,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
               </button>
             )}
           </div>
-          {line.status === "on_hold" && (
+          {line.status === "on_hold" && can(role, "folio.confirm") && (
             <div className="flex gap-1">
               <button onClick={() => handleConfirmPost(line)} className="rounded bg-green-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-green-700">
                 Confirm
@@ -638,7 +641,10 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
               </button>
             </div>
           )}
-          {line.status === "pending" && (
+          {line.status === "on_hold" && !can(role, "folio.confirm") && (
+            <span className="text-[10px] text-[#9ca3af]">等待會計確認</span>
+          )}
+          {line.status === "pending" && can(role, "folio.confirm") && (
             <div className="flex gap-1">
               <button onClick={() => handleConfirmPost(line)} className="rounded bg-green-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-green-700">
                 Post
@@ -648,17 +654,17 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
               </button>
             </div>
           )}
-          {line.status === "posted" && line.type === "payment" && !revenueRecognized && (
+          {line.status === "posted" && line.type === "payment" && !revenueRecognized && can(role, "folio.void") && (
             <button onClick={() => setReversingLine(line)} className="rounded px-2 py-0.5 text-[10px] font-medium text-[#9ca3af] hover:text-orange-600 hover:bg-orange-50">
               Reverse
             </button>
           )}
-          {line.status === "posted" && line.type !== "payment" && line.type !== "refund" && (
+          {line.status === "posted" && line.type !== "payment" && line.type !== "refund" && can(role, "folio.void") && (
             <button onClick={() => handleVoid(line)} className="rounded px-2 py-0.5 text-[10px] font-medium text-[#9ca3af] hover:text-red-600 hover:bg-red-50">
               Void
             </button>
           )}
-          {line.status === "void" && (
+          {line.status === "void" && can(role, "folio.void") && (
             <button onClick={() => handleDelete(line)} className="rounded px-2 py-0.5 text-[10px] font-medium text-red-400 hover:text-red-700 hover:bg-red-50">
               Delete
             </button>

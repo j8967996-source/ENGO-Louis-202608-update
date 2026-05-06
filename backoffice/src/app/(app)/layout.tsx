@@ -4,6 +4,8 @@ import { AppSidebar } from "@/components/app-sidebar";
 import { SidebarProvider } from "@/components/sidebar-context";
 import { MainContent } from "@/components/main-content";
 import { Toaster } from "@/components/ui/sonner";
+import { RoleProvider } from "@/components/role-provider";
+import { isRole, type Role } from "@/lib/permissions";
 
 export default async function AppLayout({
   children,
@@ -16,6 +18,7 @@ export default async function AppLayout({
     !process.env.ACU_BASE_URL;
 
   let username = "Dev User";
+  let role: Role | null = "admin"; // dev preview 預設給 admin, 才看得到全部選單
 
   if (!isDevPreview) {
     const supabase = await createClient();
@@ -29,13 +32,17 @@ export default async function AppLayout({
 
     username =
       user.user_metadata?.username || user.email?.split("@")[0] || "User";
+    const rawRole = user.user_metadata?.role;
+    role = isRole(rawRole) ? rawRole : null;
   }
 
   return (
-    <SidebarProvider>
-      <AppSidebar username={username} />
-      <MainContent>{children}</MainContent>
-      <Toaster />
-    </SidebarProvider>
+    <RoleProvider role={role}>
+      <SidebarProvider>
+        <AppSidebar username={username} role={role} />
+        <MainContent>{children}</MainContent>
+        <Toaster />
+      </SidebarProvider>
+    </RoleProvider>
   );
 }

@@ -23,6 +23,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import { useRole } from "@/components/role-provider";
+import { can } from "@/lib/permissions";
 import { HttGroupSection } from "@/components/booking/htt-group-section";
 
 interface GroupData {
@@ -82,6 +84,7 @@ export default function GroupDetailPage() {
   const id = params.id as string;
   const isNew = id === "new";
   const supabase = createClient();
+  const role = useRole();
 
   const [group, setGroup] = useState<GroupData | null>(null);
   const { nameOf } = useUserMap();
@@ -316,6 +319,7 @@ export default function GroupDetailPage() {
   }
 
   async function handleDelete() {
+    if (!can(role, "group.delete")) return;
     setDeleting(true);
     const { error } = await supabase.from("groups").delete().eq("id", id);
     if (error) {
@@ -351,7 +355,7 @@ export default function GroupDetailPage() {
             })()}
           </div>
         </div>
-        {!isNew && group && (
+        {!isNew && group && can(role, "group.delete") && (
           <Button variant="ghost" size="sm" className="text-red-400 hover:text-red-600 hover:bg-red-50" onClick={() => setDeleteOpen(true)}>
             <Trash2 className="h-4 w-4" />
           </Button>
@@ -524,12 +528,18 @@ export default function GroupDetailPage() {
                               )}
                             </div>
                             {b.revenue === 0 && b.payment === 0 ? null : b.balance > 0 ? (
-                              <button
-                                onClick={() => openQuickPayment(b)}
-                                className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1 text-sm font-semibold text-amber-600 hover:bg-amber-100 transition-colors"
-                              >
-                                💰 Balance ${b.balance.toLocaleString()}
-                              </button>
+                              can(role, "folio.confirm") ? (
+                                <button
+                                  onClick={() => openQuickPayment(b)}
+                                  className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1 text-sm font-semibold text-amber-600 hover:bg-amber-100 transition-colors"
+                                >
+                                  💰 Balance ${b.balance.toLocaleString()}
+                                </button>
+                              ) : (
+                                <span className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-sm font-semibold text-amber-600">
+                                  💰 Balance ${b.balance.toLocaleString()}
+                                </span>
+                              )
                             ) : (
                               <span className="text-sm font-semibold text-emerald-600">✓ Paid</span>
                             )}

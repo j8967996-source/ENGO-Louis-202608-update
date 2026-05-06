@@ -25,6 +25,8 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { useRole } from "@/components/role-provider";
+import { can } from "@/lib/permissions";
 import { BookingHeader } from "@/components/booking/booking-header";
 import { OrdersTab } from "@/components/booking/orders-tab";
 import { FolioTab } from "@/components/booking/folio-tab";
@@ -69,6 +71,7 @@ export default function BookingDetailPage() {
   const id = params.id as string;
   const isNew = id === "new";
   const supabase = createClient();
+  const role = useRole();
 
   const [booking, setBooking] = useState<BookingData | null>(null);
   const { nameOf } = useUserMap();
@@ -437,6 +440,7 @@ export default function BookingDetailPage() {
   }
 
   async function handleDelete() {
+    if (!can(role, "booking.delete")) return;
     setDeleting(true);
     const { error } = await supabase.from("bookings").delete().eq("id", id);
     if (error) {
@@ -609,14 +613,16 @@ export default function BookingDetailPage() {
               <CalendarCheck className="h-3.5 w-3.5 text-[#74a2b4]" />
               Confirmation
             </button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-red-400 hover:text-red-600 hover:bg-red-50"
-              onClick={() => setDeleteOpen(true)}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
+            {can(role, "booking.delete") && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-red-400 hover:text-red-600 hover:bg-red-50"
+                onClick={() => setDeleteOpen(true)}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            )}
           </div>
         )}
       </div>

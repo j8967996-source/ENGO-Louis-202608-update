@@ -18,6 +18,8 @@ import {
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
+import { useRole } from "@/components/role-provider";
+import { can } from "@/lib/permissions";
 
 const PAGE_SIZE = 50;
 
@@ -39,6 +41,7 @@ interface Booking {
 }
 
 export default function BookingsListPage() {
+  const role = useRole();
   const router = useRouter();
   const supabase = createClient();
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -226,12 +229,14 @@ export default function BookingsListPage() {
           >
             + Reimbursement{selected.size > 0 ? ` (${selected.size})` : ""}
           </button>
-          <a
-            href="/bookings/new"
-            className="rounded-lg bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#628d9e]"
-          >
-            + New
-          </a>
+          {can(role, "booking.create") && (
+            <a
+              href="/bookings/new"
+              className="rounded-lg bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#628d9e]"
+            >
+              + New
+            </a>
+          )}
         </div>
       </div>
 

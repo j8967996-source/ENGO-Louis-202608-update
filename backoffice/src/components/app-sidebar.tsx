@@ -7,9 +7,10 @@ import { formatDateTime } from "@/lib/utils";
 import {
   CalendarDays, BookOpen, Users, Map, ScanLine,
   Compass, UserCheck, Package, Tag, CreditCard, UserCog, Layers,
-  MessageSquare, Bot, Database, Waves, ChevronLeft, Receipt,
+  MessageSquare, Bot, Database, Waves, ChevronLeft, Receipt, Calculator, Hotel,
 } from "lucide-react";
 import { useSidebar } from "./sidebar-context";
+import { canAccessPath, type Role } from "@/lib/permissions";
 
 const transactionItems = [
   { title: "Calendar",        href: "/",               icon: CalendarDays },
@@ -26,8 +27,13 @@ const masterItems = [
   { title: "Pricing",            href: "/masters/pricing",            icon: Tag },
   { title: "Transaction Codes",  href: "/masters/transaction-codes",  icon: CreditCard },
   { title: "Vendors",            href: "/masters/vendors",            icon: Map },
+  { title: "Hotels",             href: "/masters/hotels",             icon: Hotel },
   { title: "Cost Types",         href: "/masters/cost-types",         icon: Layers },
   { title: "Users",              href: "/masters/users",              icon: UserCog },
+];
+
+const salesToolsItems = [
+  { title: "Quote",            href: "/sales-tools/quote",    icon: Calculator },
 ];
 
 const aiItems = [
@@ -58,7 +64,7 @@ const NOTIFICATION_EMOJI: Record<string, string> = {
   flight_time_missing: "⏰",
 };
 
-export function AppSidebar({ username }: { username: string }) {
+export function AppSidebar({ username, role }: { username: string; role: Role | null }) {
   const pathname = usePathname();
   const router = useRouter();
   const supabase = createClient();
@@ -145,13 +151,16 @@ export function AppSidebar({ username }: { username: string }) {
   }
 
   function renderSection(label: string, items: typeof transactionItems) {
+    // 依角色過濾, 進不去的就連選單都不顯示
+    const visible = items.filter((item) => canAccessPath(role, item.href));
+    if (visible.length === 0) return null;
     return (
       <div className="mb-6">
         <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-white/70">
           {label}
         </p>
         <ul className="space-y-1">
-          {items.map((item) => (
+          {visible.map((item) => (
             <li key={item.href}>
               <a
                 href={item.href}
@@ -277,6 +286,7 @@ export function AppSidebar({ username }: { username: string }) {
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4">
         {renderSection("Transactions", transactionItems)}
+        {renderSection("Sales Tools", salesToolsItems)}
         {renderSection("Masters", masterItems)}
         {renderSection("AI Chatbot", aiItems)}
       </nav>
