@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useUnsavedWarning } from "@/hooks/use-unsaved-warning";
 import { checkGuideConflicts, formatConflicts } from "@/lib/guide-conflicts";
-import { Trash2, Users, CalendarDays, BedDouble } from "lucide-react";
+import { Trash2, Users, CalendarDays, BedDouble, AlertTriangle } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useUserMap } from "@/lib/use-user-map";
 import { formatDateTime } from "@/lib/utils";
@@ -503,17 +503,27 @@ export default function GroupDetailPage() {
                               if (b.status === "cancelled") return null;
                               const isDayTour = b.is_custom && b.custom_type === "day_tour";
                               if (isDayTour) return null;
-                              const issues: string[] = [];
-                              if ((b.hotelReservations?.length || 0) === 0) issues.push("No rooms");
-                              const validFlights = (b.flights || []).filter((f) => f.flight_time).length;
-                              if (validFlights < 2) issues.push("Flight time missing");
-                              if (issues.length === 0) return null;
+                              const noRoom = (b.hotelReservations?.length || 0) === 0;
+                              const noFlight = (b.flights || []).filter((f) => f.flight_time).length < 2;
+                              if (!noRoom && !noFlight) return null;
+                              let color: string;
+                              let title: string;
+                              if (noRoom && noFlight) {
+                                color = "bg-red-100 text-red-700";
+                                title = "No rooms · Flight time missing";
+                              } else if (noRoom) {
+                                color = "bg-yellow-100 text-yellow-700";
+                                title = "No rooms";
+                              } else {
+                                color = "bg-orange-100 text-orange-700";
+                                title = "Flight time missing";
+                              }
                               return (
                                 <span
-                                  title={issues.join(" · ")}
-                                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-100 px-1 text-[10px] font-bold text-amber-700"
+                                  title={title}
+                                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full ${color}`}
                                 >
-                                  ⚠
+                                  <AlertTriangle className="h-2.5 w-2.5" strokeWidth={2.5} />
                                 </span>
                               );
                             })()}

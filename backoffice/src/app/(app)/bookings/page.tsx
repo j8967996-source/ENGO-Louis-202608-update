@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
+import { AlertTriangle } from "lucide-react";
 import { useRole } from "@/components/role-provider";
 import { can, canAccessPath } from "@/lib/permissions";
 
@@ -341,17 +342,28 @@ export default function BookingsListPage() {
                         if (b.status === "cancelled") return null;
                         const isDayTour = b.is_custom && b.custom_type === "day_tour";
                         if (isDayTour) return null;   // Day tour 兩個警示都不需要
-                        const issues: string[] = [];
-                        if (b.hotel_reservations?.length === 0) issues.push("No rooms");
-                        const validFlights = (b.flights || []).filter((f) => f.flight_time).length;
-                        if (validFlights < 2) issues.push("Flight time missing");
-                        if (issues.length === 0) return null;
+                        const noRoom = b.hotel_reservations?.length === 0;
+                        const noFlight = (b.flights || []).filter((f) => f.flight_time).length < 2;
+                        if (!noRoom && !noFlight) return null;
+                        // 顏色分流: 兩個都缺 = 紅, 只缺房 = 黃, 只缺飛機 = 橘 (一眼分辨缺哪個)
+                        let color: string;
+                        let title: string;
+                        if (noRoom && noFlight) {
+                          color = "bg-red-100 text-red-700";
+                          title = "No rooms · Flight time missing";
+                        } else if (noRoom) {
+                          color = "bg-yellow-100 text-yellow-700";
+                          title = "No rooms";
+                        } else {
+                          color = "bg-orange-100 text-orange-700";
+                          title = "Flight time missing";
+                        }
                         return (
                           <span
-                            title={issues.join(" · ")}
-                            className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-100 px-1 text-[10px] font-bold text-amber-700"
+                            title={title}
+                            className={`inline-flex h-4 w-4 items-center justify-center rounded-full ${color}`}
                           >
-                            ⚠
+                            <AlertTriangle className="h-2.5 w-2.5" strokeWidth={2.5} />
                           </span>
                         );
                       })()}

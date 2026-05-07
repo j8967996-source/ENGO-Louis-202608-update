@@ -75,6 +75,11 @@ export function AppSidebar({ username, role }: { username: string; role: Role | 
   const [showNotifications, setShowNotifications] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
+  // 收 sidebar 時順手關 dropdown, 避免手機收合動畫帶著一大坨通知 DOM 一起滑, GPU 卡頓
+  useEffect(() => {
+    if (collapsed) setShowNotifications(false);
+  }, [collapsed]);
+
   // 拿當前登入者 id (通知是 per-user 的)
   useEffect(() => {
     supabase.auth.getUser().then(({ data: { user } }) => {

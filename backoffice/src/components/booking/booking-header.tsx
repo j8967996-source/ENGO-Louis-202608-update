@@ -176,7 +176,13 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
 
   async function handleSave() {
     if (savingRef.current) return; // 同步擋雙擊
-    if (!form.start_date || !form.end_date || !form.representative_name || !form.tour_type_id) {
+    if (
+      !form.start_date ||
+      !form.end_date ||
+      !form.representative_name ||
+      !form.representative_contact ||
+      !form.tour_type_id
+    ) {
       toast.error("Please fill in all required fields");
       return;
     }
@@ -278,7 +284,10 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
       try {
         const { data: { user } } = await supabase.auth.getUser();
         const displayName =
-          user?.user_metadata?.username || user?.email?.split("@")[0] || "Staff";
+          user?.user_metadata?.display_name ||
+          user?.user_metadata?.username ||
+          user?.email?.split("@")[0] ||
+          "Staff";
         await fetch("/api/notifications/broadcast", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -290,8 +299,9 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
             metadata: { created_by: user?.id ?? null, created_by_name: displayName },
           }),
         });
-      } catch {
-        // 通知寫入失敗不影響訂單儲存
+      } catch (err) {
+        // 通知寫入失敗不影響訂單儲存, 但要 log 出來方便事後 debug
+        console.error("[booking] broadcast notification failed", err);
       }
     } else {
       const { error } = await supabase
@@ -384,7 +394,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
             <Input value={form.representative_name} onChange={(e) => setField("representative_name", e.target.value)} />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">Contact Info</Label>
+            <Label className="text-xs font-medium text-[#6b7280]">Contact Info *</Label>
             <Input value={form.representative_contact} onChange={(e) => setField("representative_contact", e.target.value)} />
           </div>
         </div>

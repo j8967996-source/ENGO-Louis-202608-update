@@ -160,8 +160,11 @@ export async function getRoutes(token: string): Promise<HttRoute[]> {
 }
 
 export async function getLockedDates(token: string): Promise<string[]> {
+  // 只撈今天起的鎖定日期, 過去的對開新團沒用.
+  // 用 UTC today 就好, 跟 Manila 最多差一天且只會多包一筆 (寧多勿少)
+  const today = new Date().toISOString().slice(0, 10);
   const rows = await httFetch<{ locked_date: string }[]>(
-    "/rest/v1/locked_dates?select=locked_date",
+    `/rest/v1/locked_dates?select=locked_date&locked_date=gte.${today}`,
     token
   );
   return rows.map((r) => r.locked_date);

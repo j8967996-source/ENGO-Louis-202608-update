@@ -69,16 +69,22 @@ export async function notifyGroupGuides(
   await insertManyForUsers(supabase, [...userIds], payload);
 }
 
-// 廣播給所有「來源 = acumatica」的後台使用者
+// 廣播給所有後台使用者
 // 需要 service-role client (因為要查 auth.users)
+// 注意: auth.admin.listUsers() 預設 perPage=50, 超過會漏, 所以一定要分頁拉完
 export async function broadcastNotification(
   serviceClient: SupabaseClient<any, any, any, any, any>,
   payload: NotificationPayload
 ) {
-  const { data } = await serviceClient.auth.admin.listUsers();
-  const userIds = (data?.users || [])
-    .filter((u) => u.user_metadata?.source === "acumatica")
-    .map((u) => u.id);
+  const userIds: string[] = [];
+  const perPage = 1000;
+  for (let page = 1; ; page++) {
+    const { data, error } = await serviceClient.auth.admin.listUsers({ page, perPage });
+    if (error) throw error;
+    const users = data?.users || [];
+    for (const u of users) userIds.push(u.id);
+    if (users.length < perPage) break;
+  }
   if (userIds.length === 0) return;
   await insertManyForUsers(serviceClient, userIds, payload);
 }

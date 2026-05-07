@@ -24,11 +24,17 @@ export function HotelSection({
   onChange,
   bookingStartDate,
   bookingEndDate,
+  validStartDate,
+  validEndDate,
 }: {
   bookingId: string;
   onChange?: () => void;
   bookingStartDate?: string;
   bookingEndDate?: string;
+  // 判斷 stay 是否越界用. 沒給就 fallback 到 booking 範圍.
+  // 父層會把 flight 提早/延後的日期合併進來, 客人若提前到我們代訂的住宿就不會誤判越界
+  validStartDate?: string;
+  validEndDate?: string;
 }) {
   const supabase = createClient();
   const [reservations, setReservations] = useState<Reservation[]>([]);
@@ -307,10 +313,13 @@ export function HotelSection({
                             <div><span className="font-medium text-[#111827]">Guests:</span> {d.adults} adult{d.adults > 1 ? "s" : ""}{d.children ? `, ${d.children} child` : ""}</div>
                           )}
                           {d.startDate && d.endDate && (() => {
-                            // 訂房日期超出 booking 範圍 → 標紅警示
+                            // 訂房日期超出有效範圍 → 標紅警示
+                            // 有效範圍 = booking 日期, 但若有 flight 提早到/延後走, 父層會把日期擴展進 valid*
+                            const checkStart = validStartDate || bookingStartDate;
+                            const checkEnd = validEndDate || bookingEndDate;
                             const outOfRange =
-                              bookingStartDate && bookingEndDate &&
-                              (d.startDate < bookingStartDate || d.endDate > bookingEndDate);
+                              checkStart && checkEnd &&
+                              (d.startDate < checkStart || d.endDate > checkEnd);
                             return (
                               <div className="flex items-center gap-2 flex-wrap">
                                 <div className={`flex items-center gap-1.5 rounded-full border px-3 py-1 w-fit ${
