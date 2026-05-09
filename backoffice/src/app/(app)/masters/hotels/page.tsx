@@ -468,7 +468,7 @@ function HotelEditDialog({
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className="sm:!max-w-[95vw] max-h-[90vh] overflow-y-auto">
+      <DialogContent className="sm:!max-w-[65vw] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>編輯飯店：{form.name}</DialogTitle>
         </DialogHeader>
