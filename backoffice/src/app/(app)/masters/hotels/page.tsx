@@ -16,7 +16,7 @@ import {
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { CheckCircle2, XCircle, RefreshCw, Plus, Trash2 } from "lucide-react";
+import { CheckCircle2, XCircle, RefreshCw, Plus, Trash2, Download } from "lucide-react";
 
 interface HotelProperty {
   id: string;
@@ -61,12 +61,22 @@ interface CloudbedsRatePlan {
   ratePlanNamePrivate?: string;
 }
 
+// 把人類友善的飯店/房型名稱轉成 code (a-z 0-9 _ 開頭/結尾不留 _)
+function slugify(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 50) || "x";
+}
+
 export default function HotelsPage() {
   const supabase = createClient();
   const [hotels, setHotels] = useState<HotelProperty[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<HotelProperty | null>(null);
   const [cbConfigured, setCbConfigured] = useState<boolean | null>(null);
+  const [importing, setImporting] = useState(false);
 
   const fetchHotels = useCallback(async () => {
     setLoading(true);
@@ -92,6 +102,131 @@ export default function HotelsPage() {
       .catch(() => setCbConfigured(false));
   }, [fetchHotels]);
 
+  // 從 Cloudbeds 一次匯入所有 property + 各 property 的 room types.
+  // 已存在的 (cloudbeds_property_id 對得上) 跳過, 不重複.
+  // 同步完房型後, 不合的 user 自己進編輯刪除.
+  async function importFromCloudbeds() {
+    if (importing) return;
+    setImporting(true);
+    try {
+      // 1. 拉 Cloudbeds 全部 property
+      const res = await fetch("/api/cloudbeds?action=listHotels");
+      const cbHotels: { propertyID: string; propertyName: string }[] = await res.json();
+      if (!Array.isArray(cbHotels) || cbHotels.length === 0) {
+        toast.error("Cloudbeds 沒回傳資料 (確認 CLOUDBEDS_API_KEY)");
+        return;
+      }
+
+      // 2. 撈本地現有 hotel_properties 的 code + cloudbeds_property_id, 用來去重
+      const { data: existingHotels } = await supabase
+        .from("hotel_properties")
+        .select("id, code, cloudbeds_property_id, display_order");
+      const existingCbIds = new Set(
+        (existingHotels ?? [])
+          .map((h: { cloudbeds_property_id: string | null }) => h.cloudbeds_property_id)
+          .filter((x): x is string => !!x),
+      );
+      const existingCodes = new Set(
+        (existingHotels ?? []).map((h: { code: string }) => h.code),
+      );
+      const maxOrder = (existingHotels ?? []).reduce(
+        (m: number, h: { display_order: number }) => Math.max(m, h.display_order ?? 0),
+        0,
+      );
+
+      // 3. 過濾掉已 import 過的
+      const toImport = cbHotels.filter(h => !existingCbIds.has(h.propertyID));
+      if (toImport.length === 0) {
+        toast.info(`Cloudbeds ${cbHotels.length} 家飯店都已匯入過`);
+        return;
+      }
+
+      // 4. 對每家新飯店: insert + 拉 room types + insert
+      let hotelsAdded = 0;
+      let roomsAdded = 0;
+      let order = maxOrder;
+      for (const h of toImport) {
+        // 產唯一 code (slug 衝到就加 _2 _3 ...)
+        let base = slugify(h.propertyName);
+        let code = base;
+        let suffix = 2;
+        while (existingCodes.has(code)) {
+          code = `${base}_${suffix++}`;
+        }
+        existingCodes.add(code);
+        order++;
+
+        const { data: inserted, error: hErr } = await supabase
+          .from("hotel_properties")
+          .insert({
+            code,
+            name: h.propertyName,
+            cloudbeds_property_id: h.propertyID,
+            contract_discount: 1.0,
+            is_active: true,
+            display_order: order,
+          })
+          .select("id")
+          .single();
+        if (hErr || !inserted) {
+          toast.error(`新增失敗 ${h.propertyName}: ${hErr?.message ?? "unknown"}`);
+          continue;
+        }
+        hotelsAdded++;
+
+        // 抓 room types 一起 seed (失敗不擋, 留給 user 在編輯頁手動加)
+        try {
+          const rtRes = await fetch(`/api/cloudbeds?action=listRoomTypes&propertyID=${h.propertyID}`);
+          const rooms: { roomTypeID: string; roomTypeName: string; maxGuests?: number }[] = await rtRes.json();
+          if (Array.isArray(rooms) && rooms.length > 0) {
+            const usedRoomCodes = new Set<string>();
+            const roomRows = rooms.map((r, idx) => {
+              let rcBase = slugify(r.roomTypeName);
+              let rc = rcBase;
+              let s = 2;
+              while (usedRoomCodes.has(rc)) rc = `${rcBase}_${s++}`;
+              usedRoomCodes.add(rc);
+              return {
+                property_id: inserted.id,
+                code: rc,
+                name: r.roomTypeName,
+                cloudbeds_room_type_id: r.roomTypeID,
+                pax_per_room: r.maxGuests || 2,
+                ccy: "PHP",
+                fallback_price: 0,
+                is_active: true,
+                display_order: idx + 1,
+              };
+            });
+            const { error: rErr } = await supabase.from("hotel_room_types").insert(roomRows);
+            if (!rErr) roomsAdded += roomRows.length;
+          }
+        } catch {
+          // 房型 seed 失敗就算了
+        }
+      }
+
+      toast.success(
+        `匯入 ${hotelsAdded} 家飯店${roomsAdded > 0 ? `, ${roomsAdded} 個房型` : ""}`,
+      );
+      fetchHotels();
+    } catch (e) {
+      toast.error(`匯入失敗: ${(e as Error).message}`);
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function deleteHotel(h: HotelProperty) {
+    if (!confirm(`刪除「${h.name}」? 連同它所有房型也會刪掉.`)) return;
+    const { error } = await supabase.from("hotel_properties").delete().eq("id", h.id);
+    if (error) toast.error(error.message);
+    else {
+      toast.success(`已刪除 ${h.name}`);
+      fetchHotels();
+    }
+  }
+
   return (
     <div className="mx-auto max-w-5xl space-y-3 p-4">
       <div className="flex items-baseline justify-between">
@@ -101,11 +236,27 @@ export default function HotelsPage() {
             設定每家飯店對應的 Cloudbeds property + 房型，客製報價會用即時牌價算成本。
           </p>
         </div>
-        {cbConfigured === false && (
-          <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">
-            ⚠️ CLOUDBEDS_API_KEY 未設定，全部用 fallback price
-          </Badge>
-        )}
+        <div className="flex items-center gap-2">
+          {cbConfigured === false && (
+            <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">
+              ⚠️ CLOUDBEDS_API_KEY 未設定，全部用 fallback price
+            </Badge>
+          )}
+          {cbConfigured && (
+            <Button
+              size="sm"
+              onClick={importFromCloudbeds}
+              disabled={importing}
+              className="h-8 text-xs"
+            >
+              {importing ? (
+                <><RefreshCw className="mr-1 h-3.5 w-3.5 animate-spin" /> 匯入中…</>
+              ) : (
+                <><Download className="mr-1 h-3.5 w-3.5" /> 從 Cloudbeds 匯入</>
+              )}
+            </Button>
+          )}
+        </div>
       </div>
 
       <Table>
@@ -124,7 +275,11 @@ export default function HotelsPage() {
             <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">載入中…</TableCell></TableRow>
           )}
           {!loading && hotels.length === 0 && (
-            <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">沒有飯店資料，先跑 migration。</TableCell></TableRow>
+            <TableRow>
+              <TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">
+                沒有飯店資料{cbConfigured ? "，點右上「從 Cloudbeds 匯入」" : "，先跑 migration 或設定 CLOUDBEDS_API_KEY"}
+              </TableCell>
+            </TableRow>
           )}
           {hotels.map(h => (
             <TableRow key={h.id} className="cursor-pointer hover:bg-muted/30" onClick={() => setEditing(h)}>
@@ -150,7 +305,18 @@ export default function HotelsPage() {
                 {h.is_active ? "✓" : "—"}
               </TableCell>
               <TableCell>
-                <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); setEditing(h); }}>編輯</Button>
+                <div className="flex items-center gap-1">
+                  <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); setEditing(h); }}>編輯</Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={(e) => { e.stopPropagation(); deleteHotel(h); }}
+                    className="text-muted-foreground hover:text-rose-600"
+                    title="刪除"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
               </TableCell>
             </TableRow>
           ))}
