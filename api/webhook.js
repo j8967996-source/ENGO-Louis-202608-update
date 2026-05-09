@@ -106,6 +106,28 @@ async function notifyStaffGroup(client, groupId, customerName, triggerMessage) {
 }
 
 /**
+ * AI 回「不太確定」時，推播給客服群組讓真人接手
+ * 不切換 human 狀態 — AI 仍可繼續回覆，只是知會
+ */
+async function notifyAINotSure(client, groupId, customerName, userQuestion) {
+  if (!groupId) return;
+  try {
+    await client.pushMessage({
+      to: groupId,
+      messages: [
+        {
+          type: "text",
+          text: `❓ AI 不確定答案，可能需要真人協助\n👤 客人：${customerName}\n💬 提問：「${userQuestion}」`,
+        },
+      ],
+    });
+    console.log(`[NotifyAINotSure] Sent to group ${groupId}`);
+  } catch (err) {
+    console.error("[NotifyAINotSure] push 失敗：", err.message);
+  }
+}
+
+/**
  * 漏訊息/異常事件推播到客服群組（重用 notify_group_id）
  * 結構：title 一行、details 多行，便於從手機快速判讀「Vercel 還是 LLM」
  */
@@ -304,6 +326,12 @@ async function handleEvent(event, client) {
         messages: [{ type: "text", text: reply }],
       });
       console.log(`[OK] user=${userId} total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed} attempts=${attempts?.length || 1}`);
+
+      // AI 表示不確定 → 推一則給客服群組（不切真人模式，AI 仍正常回覆）
+      if (typeof reply === "string" && reply.includes("不太確定") && notifyGroupId) {
+        const displayName = await getDisplayName(client, userId).catch(() => "未知客人");
+        notifyAINotSure(client, notifyGroupId, displayName, userMessage);
+      }
     } catch (replyErr) {
       console.error(`[ReplyFail] ${replyErr.message} — fallback to push`);
       const displayName = await getDisplayName(client, userId);
