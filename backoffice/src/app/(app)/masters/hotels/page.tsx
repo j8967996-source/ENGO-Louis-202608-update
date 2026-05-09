@@ -20,7 +20,6 @@ import { CheckCircle2, XCircle, RefreshCw, Plus, Trash2, Download } from "lucide
 
 interface HotelProperty {
   id: string;
-  code: string;
   name: string;
   cloudbeds_property_id: string | null;
   cloudbeds_rate_plan_name: string | null;
@@ -33,7 +32,6 @@ interface HotelProperty {
 interface HotelRoomType {
   id: string;
   property_id: string;
-  code: string;
   name: string;
   cloudbeds_room_type_id: string | null;
   ccy: "PHP" | "TWD";
@@ -59,15 +57,6 @@ interface CloudbedsRatePlan {
   ratePlanID: string;
   ratePlanNamePublic: string;
   ratePlanNamePrivate?: string;
-}
-
-// 把人類友善的飯店/房型名稱轉成 code (a-z 0-9 _ 開頭/結尾不留 _)
-function slugify(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 50) || "x";
 }
 
 export default function HotelsPage() {
@@ -117,17 +106,14 @@ export default function HotelsPage() {
         return;
       }
 
-      // 2. 撈本地現有 hotel_properties 的 code + cloudbeds_property_id, 用來去重
+      // 2. 撈本地現有 hotel_properties 的 cloudbeds_property_id, 用來去重
       const { data: existingHotels } = await supabase
         .from("hotel_properties")
-        .select("id, code, cloudbeds_property_id, display_order");
+        .select("id, cloudbeds_property_id, display_order");
       const existingCbIds = new Set(
         (existingHotels ?? [])
           .map((h: { cloudbeds_property_id: string | null }) => h.cloudbeds_property_id)
           .filter((x): x is string => !!x),
-      );
-      const existingCodes = new Set(
-        (existingHotels ?? []).map((h: { code: string }) => h.code),
       );
       const maxOrder = (existingHotels ?? []).reduce(
         (m: number, h: { display_order: number }) => Math.max(m, h.display_order ?? 0),
@@ -146,20 +132,11 @@ export default function HotelsPage() {
       let roomsAdded = 0;
       let order = maxOrder;
       for (const h of toImport) {
-        // 產唯一 code (slug 衝到就加 _2 _3 ...)
-        let base = slugify(h.propertyName);
-        let code = base;
-        let suffix = 2;
-        while (existingCodes.has(code)) {
-          code = `${base}_${suffix++}`;
-        }
-        existingCodes.add(code);
         order++;
 
         const { data: inserted, error: hErr } = await supabase
           .from("hotel_properties")
           .insert({
-            code,
             name: h.propertyName,
             cloudbeds_property_id: h.propertyID,
             contract_discount: 1.0,
@@ -179,25 +156,16 @@ export default function HotelsPage() {
           const rtRes = await fetch(`/api/cloudbeds?action=listRoomTypes&propertyID=${h.propertyID}`);
           const rooms: { roomTypeID: string; roomTypeName: string; maxGuests?: number }[] = await rtRes.json();
           if (Array.isArray(rooms) && rooms.length > 0) {
-            const usedRoomCodes = new Set<string>();
-            const roomRows = rooms.map((r, idx) => {
-              let rcBase = slugify(r.roomTypeName);
-              let rc = rcBase;
-              let s = 2;
-              while (usedRoomCodes.has(rc)) rc = `${rcBase}_${s++}`;
-              usedRoomCodes.add(rc);
-              return {
-                property_id: inserted.id,
-                code: rc,
-                name: r.roomTypeName,
-                cloudbeds_room_type_id: r.roomTypeID,
-                pax_per_room: r.maxGuests || 2,
-                ccy: "PHP",
-                fallback_price: 0,
-                is_active: true,
-                display_order: idx + 1,
-              };
-            });
+            const roomRows = rooms.map((r, idx) => ({
+              property_id: inserted.id,
+              name: r.roomTypeName,
+              cloudbeds_room_type_id: r.roomTypeID,
+              pax_per_room: r.maxGuests || 2,
+              ccy: "PHP",
+              fallback_price: 0,
+              is_active: true,
+              display_order: idx + 1,
+            }));
             const { error: rErr } = await supabase.from("hotel_room_types").insert(roomRows);
             if (!rErr) roomsAdded += roomRows.length;
           }
@@ -262,7 +230,6 @@ export default function HotelsPage() {
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead className="w-24">Code</TableHead>
             <TableHead>名稱</TableHead>
             <TableHead className="w-40">Cloudbeds Property</TableHead>
             <TableHead className="w-20 text-right">折扣</TableHead>
@@ -272,18 +239,17 @@ export default function HotelsPage() {
         </TableHeader>
         <TableBody>
           {loading && (
-            <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">載入中…</TableCell></TableRow>
+            <TableRow><TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">載入中…</TableCell></TableRow>
           )}
           {!loading && hotels.length === 0 && (
             <TableRow>
-              <TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">
+              <TableCell colSpan={5} className="py-6 text-center text-sm text-muted-foreground">
                 沒有飯店資料{cbConfigured ? "，點右上「從 Cloudbeds 匯入」" : "，先跑 migration 或設定 CLOUDBEDS_API_KEY"}
               </TableCell>
             </TableRow>
           )}
           {hotels.map(h => (
             <TableRow key={h.id} className="cursor-pointer hover:bg-muted/30" onClick={() => setEditing(h)}>
-              <TableCell className="font-mono text-xs">{h.code}</TableCell>
               <TableCell className="font-medium">{h.name}</TableCell>
               <TableCell>
                 {h.cloudbeds_property_id ? (
@@ -416,7 +382,6 @@ function HotelEditDialog({
       {
         id: `new-${Date.now()}`,
         property_id: hotel.id,
-        code: "",
         name: "",
         cloudbeds_room_type_id: null,
         ccy: "PHP",
@@ -462,7 +427,6 @@ function HotelEditDialog({
         .filter(r => r.id.startsWith("new-"))
         .map(r => ({
           property_id: hotel.id,
-          code: r.code,
           name: r.name,
           cloudbeds_room_type_id: r.cloudbeds_room_type_id || null,
           ccy: r.ccy,
@@ -481,7 +445,6 @@ function HotelEditDialog({
         const { error: upErr } = await supabase
           .from("hotel_room_types")
           .update({
-            code: r.code,
             name: r.name,
             cloudbeds_room_type_id: r.cloudbeds_room_type_id || null,
             ccy: r.ccy,
@@ -513,17 +476,13 @@ function HotelEditDialog({
         <div className="space-y-4">
           {/* 飯店基本設定 */}
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
+            <div className="col-span-2 space-y-1">
               <Label className="text-xs">名稱</Label>
               <Input
                 value={form.name}
                 onChange={e => setForm({ ...form, name: e.target.value })}
                 className="h-8"
               />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Code（內部代號）</Label>
-              <Input value={form.code} disabled className="h-8 bg-muted" />
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Cloudbeds Property</Label>
@@ -645,7 +604,6 @@ function HotelEditDialog({
                 <table className="w-full text-xs">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-2 py-1.5 text-left font-medium w-32">Code</th>
                       <th className="px-2 py-1.5 text-left font-medium">房型名</th>
                       <th className="px-2 py-1.5 text-left font-medium w-56">Cloudbeds Room Type</th>
                       <th className="px-2 py-1.5 text-right font-medium w-32">Fallback (整房)</th>
@@ -656,13 +614,6 @@ function HotelEditDialog({
                   <tbody>
                     {rooms.map((r, i) => (
                       <tr key={r.id} className="border-t">
-                        <td className="px-2 py-1">
-                          <Input
-                            value={r.code}
-                            onChange={e => updateRoom(i, { code: e.target.value })}
-                            className="h-7 text-xs"
-                          />
-                        </td>
                         <td className="px-2 py-1">
                           <Input
                             value={r.name}
