@@ -505,7 +505,7 @@ function HotelEditDialog({
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="sm:!max-w-[95vw] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>編輯飯店：{form.name}</DialogTitle>
         </DialogHeader>
@@ -544,7 +544,13 @@ function HotelEditDialog({
                   onValueChange={v => setForm({ ...form, cloudbeds_property_id: v === "__none__" ? null : v })}
                 >
                   <SelectTrigger className="h-8 text-xs">
-                    <SelectValue placeholder="選擇..." />
+                    <span data-slot="select-value" className="flex flex-1 text-left text-xs">
+                      {(() => {
+                        if (!form.cloudbeds_property_id) return <span className="text-muted-foreground italic">（未對應）</span>;
+                        const m = cbHotels.find(h => h.propertyID === form.cloudbeds_property_id);
+                        return m ? m.propertyName : <span className="text-amber-600">未知 ID: {form.cloudbeds_property_id}</span>;
+                      })()}
+                    </span>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__none__" className="text-xs italic text-muted-foreground">
@@ -580,7 +586,9 @@ function HotelEditDialog({
                   onValueChange={v => setForm({ ...form, cloudbeds_rate_plan_name: v === "__default__" ? null : v })}
                 >
                   <SelectTrigger className="h-8 text-xs">
-                    <SelectValue />
+                    <span data-slot="select-value" className="flex flex-1 text-left text-xs">
+                      {form.cloudbeds_rate_plan_name || <span className="text-muted-foreground italic">（預設 plan）</span>}
+                    </span>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__default__" className="text-xs italic text-muted-foreground">
@@ -680,7 +688,13 @@ function HotelEditDialog({
                               onValueChange={v => updateRoom(i, { cloudbeds_room_type_id: v === "__none__" ? null : v })}
                             >
                               <SelectTrigger className="h-7 text-xs">
-                                <SelectValue />
+                                <span data-slot="select-value" className="flex flex-1 text-left text-xs">
+                                  {(() => {
+                                    if (!r.cloudbeds_room_type_id) return <span className="text-muted-foreground italic">（未對應）</span>;
+                                    const m = (cbRoomTypes || []).find(rt => rt.roomTypeID === r.cloudbeds_room_type_id);
+                                    return m ? m.roomTypeName : <span className="text-amber-600 truncate">未知: {r.cloudbeds_room_type_id}</span>;
+                                  })()}
+                                </span>
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="__none__" className="text-xs italic text-muted-foreground">
