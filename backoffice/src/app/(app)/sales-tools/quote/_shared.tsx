@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Copy, Handshake } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
-import type { PartnerScenario } from "@/lib/quote-data";
+import type { PartnerScenario, CostItem } from "@/lib/quote-data";
 
 export const PARTNER_DISCOUNT_KEY = "elnido_quote_partner_discount";
 
@@ -150,81 +150,116 @@ export function AdminBreakdown({
 // 給定當前 pax 的原售價 + 合作試算對照表，admin 輸入「每人扣減多少」
 // 即時看到合作價、合作淨利率、各人數對照表 + 健康燈號。
 // ================================================================
-// Hotel live prices (Cloudbeds 即時牌價, 透過 /api/cloudbeds/rate 撈)
+// Hotel accommodation items (動態從 hotel_room_types 主檔生 CostItem)
 // ================================================================
 //
-// 用法:
-//   const { prices, loading, hasFallback } = useHotelLivePrices({
-//     activeItems,                            // { [legacy_item_id]: qty }
-//     checkInDate: "2026-05-09",
-//   });
-// 然後把 prices 傳給 getCustomQuote / calcCost 的 livePrices 參數.
+// 流程:
+//   1. mount 時撈所有 hotel_room_types + 父 hotel_properties (一次)
+//   2. 用 fallback_price / pax_per_room × contract_discount 算出 per-pax-per-night 預設價
+//   3. 對 activeQtyMap 裡 qty > 0 的項目, 並行打 /api/cloudbeds/rate 換成 Cloudbeds 即時價
+//   4. 回傳整套 CostItem[] (含 _accommodation metadata) 給 custom-quote 跟 DEFAULT_ITEMS 合併用
 //
-// 行為:
-//   - mount 時抓一次 hotel_room_types 的 legacy_item_id → row id 對照表
-//   - activeItems 有變或 checkInDate 改 → 對所有「有 legacy 對應 + qty>0」的住宿
-//     並行打 /api/cloudbeds/rate (check_out 預設 = check_in + 1 天, 拿單晚均價)
-//   - 沒設 checkInDate / 沒對應 / Cloudbeds 失敗 → 自動 fallback 到 quote-data.ts 寫死的 price
-//
-// 注意: 多晚住宿的價格波動沒處理 (永遠拿單日價當每晚價). 若日後需要更精準,
-// 可在 quote 頁讓使用者填 check-out, 把 days 帶進來算實際日期區間平均.
-export interface LivePrice {
-  perPaxPerNight: number;
+// 為什麼 qty=0 不打 API:
+//   假設使用者飯店主檔 50+ 房型, 每次切日期都 fetch 50 次太重.
+//   qty=0 顯示 fallback 價就好, 使用者實際選了 (qty>0) 才查 Cloudbeds.
+type AccommodationRow = {
+  id: string;
+  name: string;
+  ccy: "PHP" | "TWD";
+  fallback_price: number;
+  pax_per_room: number;
+  hotel_properties: {
+    name: string;
+    contract_discount: number;
+    is_active: boolean;
+  } | null;
+};
+
+interface LiveOverride {
+  price: number;
   source: "cloudbeds_api" | "cloudbeds_cache" | "fallback";
+  rawRatePerPax: number;
   warning?: string;
-  ccy: string;
 }
 
-export function useHotelLivePrices({
-  activeItems,
+export function useHotelAccommodationItems({
   checkInDate,
+  activeQtyMap,
 }: {
-  activeItems: Record<string, number>;
-  checkInDate: string; // 'YYYY-MM-DD' 或 ''
+  checkInDate: string;                // 'YYYY-MM-DD' 或 ''
+  activeQtyMap: Record<string, number>; // 客製報價 items state, 用來決定要 fetch 哪些
 }): {
-  prices: Record<string, LivePrice>;
+  items: CostItem[];
   loading: boolean;
-  hasFallback: boolean; // 任何一筆走 fallback (Cloudbeds 抓不到) → UI 可警告
-  ready: boolean;       // 對照表載入完
+  hasFallback: boolean;
+  ready: boolean;
 } {
   const supabase = useMemo(() => createClient(), []);
-  const [mapping, setMapping] = useState<Record<string, string> | null>(null);
-  const [prices, setPrices] = useState<Record<string, LivePrice>>({});
+  const [rows, setRows] = useState<AccommodationRow[] | null>(null);
+  const [overrides, setOverrides] = useState<Record<string, LiveOverride>>({});
   const [loading, setLoading] = useState(false);
 
-  // 一次撈 legacy_item_id → hotel_room_types.id 對照表
+  // 1. 一次撈所有 hotel_room_types + 父 hotel_properties
   useEffect(() => {
     let cancelled = false;
     supabase
       .from("hotel_room_types")
-      .select("id, legacy_item_id")
-      .not("legacy_item_id", "is", null)
+      .select("id, name, ccy, fallback_price, pax_per_room, hotel_properties!inner(name, contract_discount, is_active)")
+      .eq("is_active", true)
+      .order("display_order", { ascending: true })
       .then(({ data }) => {
         if (cancelled) return;
-        const m: Record<string, string> = {};
-        for (const r of (data ?? []) as { id: string; legacy_item_id: string | null }[]) {
-          if (r.legacy_item_id) m[r.legacy_item_id] = r.id;
-        }
-        setMapping(m);
+        // Supabase TypeGen 把 join 推成 array, 但 FK 是 many-to-one 實際是單筆.
+        // 過濾父 property 已停用的, 再 cast 成正確型別.
+        const all = (data ?? []) as unknown as AccommodationRow[];
+        const filtered = all.filter((r) => r.hotel_properties?.is_active !== false);
+        setRows(filtered);
       });
     return () => { cancelled = true; };
   }, [supabase]);
 
-  // 用「有對應 + qty>0 的 legacy_item_id 排序後 join」當依賴 key,
-  // 避免把 activeItems 物件當依賴造成多餘 fetch.
+  // 2. 計算 base items (fallback 價, qty=0 顯示用)
+  const baseItems: CostItem[] = useMemo(() => {
+    if (!rows) return [];
+    return rows.map((r) => {
+      const property = r.hotel_properties;
+      const discount = Number(property?.contract_discount ?? 1);
+      const pax = Math.max(1, Number(r.pax_per_room));
+      const rawPerPax = Number(r.fallback_price) / pax;
+      const eff = rawPerPax * discount;
+      return {
+        cat: `🏨 住宿（${property?.name ?? "未知"}）`,
+        id: r.id,
+        name: r.name,
+        price: eff,                     // per-pax-per-night, 已套合約折扣
+        ccy: r.ccy,
+        type: "qty",
+        note: "晚",
+        _accommodation: {
+          source: "fallback",
+          rawRatePerPax: rawPerPax,
+          contractDiscount: discount,
+          propertyName: property?.name ?? "",
+        },
+      };
+    });
+  }, [rows]);
+
+  // 3. 算依賴 key (有 qty>0 + 屬於主檔的 id 排序 join)
   const activeIdsKey = useMemo(() => {
-    if (!mapping) return "";
-    return Object.entries(activeItems)
-      .filter(([, q]) => q > 0)
-      .filter(([id]) => mapping[id])
+    if (!rows) return "";
+    const known = new Set(rows.map((r) => r.id));
+    return Object.entries(activeQtyMap)
+      .filter(([id, q]) => q > 0 && known.has(id))
       .map(([id]) => id)
       .sort()
       .join(",");
-  }, [activeItems, mapping]);
+  }, [activeQtyMap, rows]);
 
+  // 4. fetch live prices
   useEffect(() => {
-    if (!mapping || !checkInDate || !activeIdsKey) {
-      setPrices({});
+    if (!checkInDate || !activeIdsKey) {
+      setOverrides({});
       return;
     }
     const ids = activeIdsKey.split(",").filter(Boolean);
@@ -235,41 +270,98 @@ export function useHotelLivePrices({
       .toISOString().slice(0, 10);
 
     Promise.all(
-      ids.map(async (legacyId): Promise<readonly [string, LivePrice | null]> => {
-        const roomTypeId = mapping[legacyId];
+      ids.map(async (id): Promise<readonly [string, LiveOverride | null]> => {
         try {
           const res = await fetch(
-            `/api/cloudbeds/rate?room_type_id=${roomTypeId}&check_in=${checkInDate}&check_out=${checkOutDate}`,
+            `/api/cloudbeds/rate?room_type_id=${id}&check_in=${checkInDate}&check_out=${checkOutDate}`,
           );
-          if (!res.ok) return [legacyId, null] as const;
+          if (!res.ok) return [id, null] as const;
           const data = await res.json();
-          if (typeof data.per_pax_per_night !== "number") return [legacyId, null] as const;
-          return [
-            legacyId,
-            {
-              perPaxPerNight: data.per_pax_per_night,
-              source: data.source,
-              warning: data.warning,
-              ccy: data.ccy,
-            },
-          ] as const;
+          if (typeof data.per_pax_per_night !== "number") return [id, null] as const;
+          const pax = Math.max(1, Number(data.pax_per_room ?? 1));
+          return [id, {
+            price: Number(data.per_pax_per_night),
+            source: data.source,
+            rawRatePerPax: Number(data.rate_per_night) / pax,
+            warning: data.warning,
+          }] as const;
         } catch {
-          return [legacyId, null] as const;
+          return [id, null] as const;
         }
       }),
     ).then((results) => {
       if (cancelled) return;
-      const next: Record<string, LivePrice> = {};
-      for (const [id, p] of results) if (p) next[id] = p;
-      setPrices(next);
+      const next: Record<string, LiveOverride> = {};
+      for (const [id, ov] of results) if (ov) next[id] = ov;
+      setOverrides(next);
       setLoading(false);
     });
 
     return () => { cancelled = true; };
-  }, [activeIdsKey, checkInDate, mapping]);
+  }, [activeIdsKey, checkInDate]);
 
-  const hasFallback = Object.values(prices).some((p) => p.source === "fallback");
-  return { prices, loading, hasFallback, ready: mapping !== null };
+  // 5. 把 overrides 套到 baseItems 上
+  const items = useMemo<CostItem[]>(() => {
+    return baseItems.map((it) => {
+      const ov = overrides[it.id];
+      if (!ov || !it._accommodation) return it;
+      return {
+        ...it,
+        price: ov.price,
+        _accommodation: {
+          ...it._accommodation,
+          source: ov.source,
+          rawRatePerPax: ov.rawRatePerPax,
+          warning: ov.warning,
+        },
+      };
+    });
+  }, [baseItems, overrides]);
+
+  const hasFallback = Object.values(overrides).some((ov) => ov.source === "fallback");
+  return { items, loading, hasFallback, ready: rows !== null };
+}
+
+// ================================================================
+// NumberInput - 千分位顯示的 number input.
+// 平常顯示 "1,500", focus 時顯示 raw "1500" 方便編輯, blur 後重新格式化.
+// 整數 only (qty/days/discount 都是整數).
+// ================================================================
+export function NumberInput({
+  value,
+  onChange,
+  min,
+  max,
+  className,
+  placeholder,
+}: {
+  value: number;
+  onChange: (n: number) => void;
+  min?: number;
+  max?: number;
+  className?: string;
+  placeholder?: string;
+}) {
+  const [focused, setFocused] = useState(false);
+  const display = focused ? String(value) : value.toLocaleString();
+  return (
+    <Input
+      type="text"
+      inputMode="numeric"
+      value={display}
+      placeholder={placeholder}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      onChange={(e) => {
+        const stripped = e.target.value.replace(/[^\d]/g, "");
+        let n = stripped === "" ? 0 : Number(stripped);
+        if (min != null && n < min) n = min;
+        if (max != null && n > max) n = max;
+        onChange(n);
+      }}
+      className={className}
+    />
+  );
 }
 
 // discount 值會記在 localStorage（per-browser），跨 tab/重整都記住。
@@ -316,14 +408,12 @@ export function PartnerDiscount({
 
       <div className="mb-2 flex items-center gap-2">
         <span className="text-xs text-muted-foreground">每人扣減（TWD）</span>
-        <Input
-          type="number"
+        <NumberInput
           min={0}
-          step={100}
           value={discount}
-          onChange={e => onChange(Math.max(0, Number(e.target.value) || 0))}
+          onChange={onChange}
           className="h-7 w-28 text-right text-xs"
-          placeholder="例：2000"
+          placeholder="例：2,000"
         />
         <span className="text-[10px] text-muted-foreground">輸入 0 即不扣</span>
       </div>

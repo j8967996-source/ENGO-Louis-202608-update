@@ -16,7 +16,7 @@ import {
 } from "@/lib/quote-data";
 import {
   PAX_OPTIONS, MONTHS, ExportDialog, AdminBreakdown, PartnerDiscount,
-  usePartnerDiscount, useHotelLivePrices,
+  usePartnerDiscount, useHotelAccommodationItems, NumberInput,
 } from "./_shared";
 
 export function CustomQuote({ admin }: { admin: boolean }) {
@@ -37,16 +37,19 @@ export function CustomQuote({ admin }: { admin: boolean }) {
   const [exportText, setExportText] = useState("");
   const [partnerDiscount, setPartnerDiscount] = usePartnerDiscount();
 
-  // 拉 Cloudbeds 即時價, 覆蓋 DEFAULT_ITEMS 寫死的住宿價.
-  // 沒對應 / API 失敗 / 沒填 check-in 都會自動 fallback 到 DEFAULT_ITEMS.
-  const { prices: livePrices, loading: pricesLoading, hasFallback } = useHotelLivePrices({
-    activeItems: items,
+  // 動態住宿項目 (從 hotel_room_types 主檔生, 含 Cloudbeds 即時價).
+  // qty=0 用 fallback × contract_discount 顯示, qty>0 才打 Cloudbeds.
+  const { items: hotelItems, loading: pricesLoading, hasFallback } = useHotelAccommodationItems({
     checkInDate,
+    activeQtyMap: items,
   });
 
+  // 合併 DEFAULT_ITEMS (機票/包車/島嶼遊/陸地活動/餐食/...) + 動態住宿
+  const allItems = useMemo<CostItem[]>(() => [...DEFAULT_ITEMS, ...hotelItems], [hotelItems]);
+
   const result = useMemo(
-    () => getCustomQuote({ items, pax, tgType, tgDays, month, livePrices }),
-    [items, pax, tgType, tgDays, month, livePrices],
+    () => getCustomQuote({ items, pax, tgType, tgDays, month, catalog: allItems }),
+    [items, pax, tgType, tgDays, month, allItems],
   );
 
   const hasAnyItem = useMemo(
@@ -55,32 +58,38 @@ export function CustomQuote({ admin }: { admin: boolean }) {
   );
 
   const partnerScenarios = useMemo(
-    () => (admin && hasAnyItem ? calcPartnerScenariosForCustom({ items, tgType, tgDays, month, discount: partnerDiscount, livePrices }) : []),
-    [admin, hasAnyItem, items, tgType, tgDays, month, partnerDiscount, livePrices],
+    () => (admin && hasAnyItem ? calcPartnerScenariosForCustom({ items, tgType, tgDays, month, discount: partnerDiscount, catalog: allItems }) : []),
+    [admin, hasAnyItem, items, tgType, tgDays, month, partnerDiscount, allItems],
   );
 
   // 按類別分組
   const grouped = useMemo(() => {
     const g: Record<string, CostItem[]> = {};
-    DEFAULT_ITEMS.forEach(it => {
+    allItems.forEach(it => {
       if (!g[it.cat]) g[it.cat] = [];
       g[it.cat].push(it);
     });
     return g;
-  }, []);
+  }, [allItems]);
 
   function loadPreset(name: string | null) {
     setPresetName(name ?? "");
     if (!name) return;
     const tour = TOURS[name];
     if (!tour) return;
-    setItems({ ...tour.items });
+    // 套餐裡的住宿項目 (h_s_twin 等) 已搬到飯店主檔, 對不到 ID 的 silent 跳過.
+    // user 看到非住宿類項目自動帶入後, 自己手動加住宿.
+    const filtered: Record<string, number> = {};
+    for (const [id, qty] of Object.entries(tour.items)) {
+      if (allItems.some((it) => it.id === id)) filtered[id] = qty;
+    }
+    setItems(filtered);
     setTgType(tour.tg);
     setTgDays(tour.days);
     // 自動展開有項目的類別
     const cats: Record<string, boolean> = {};
-    Object.keys(tour.items).forEach(id => {
-      const it = DEFAULT_ITEMS.find(x => x.id === id);
+    Object.keys(filtered).forEach(id => {
+      const it = allItems.find(x => x.id === id);
       if (it) cats[it.cat] = true;
     });
     setOpenCats(cats);
@@ -267,12 +276,11 @@ export function CustomQuote({ admin }: { admin: boolean }) {
               </SelectContent>
             </Select>
             <span className="text-[11px] text-muted-foreground">天數</span>
-            <Input
-              type="number"
+            <NumberInput
               value={tgDays}
               min={0}
               max={14}
-              onChange={e => setTgDays(Math.max(0, Number(e.target.value) || 0))}
+              onChange={setTgDays}
               className="h-8 w-16 text-xs"
             />
             {admin && tgDays > 0 && tgType !== "None" && (
@@ -323,8 +331,8 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                         const q = items[it.id] || 0;
                         const active = q > 0;
                         const sym = it.ccy === "TWD" ? "NT$" : "₱";
-                        const live = livePrices[it.id];
-                        const eff = getEffectivePrice(it, livePrices);
+                        const acc = it._accommodation;
+                        const eff = getEffectivePrice(it);
                         const lt = q * eff;
                         return (
                           <div
@@ -350,29 +358,29 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                                     /{it.note}
                                   </span>
                                 )}
-                                {live && (live.source === "cloudbeds_api" || live.source === "cloudbeds_cache") && (
+                                {acc && (acc.source === "cloudbeds_api" || acc.source === "cloudbeds_cache") && (
                                   <span
                                     className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-semibold text-emerald-800"
-                                    title={`Cloudbeds 即時價 (${live.source === "cloudbeds_cache" ? "cache" : "live"})`}
+                                    title={`Cloudbeds 即時價 (${acc.source === "cloudbeds_cache" ? "cache" : "live"})`}
                                   >
                                     CB
                                   </span>
                                 )}
-                                {live && live.source === "fallback" && (
+                                {acc && acc.source === "fallback" && (
                                   <span
                                     className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold text-amber-800"
-                                    title={live.warning || "Cloudbeds 抓不到, 用 fallback"}
+                                    title={acc.warning || "選了之後才會打 Cloudbeds, 此為 fallback 預設價"}
                                   >
                                     fallback
                                   </span>
                                 )}
                               </div>
                               <div className="mt-0.5 text-[10px] text-muted-foreground">
-                                {live ? (
+                                {acc ? (
                                   <>
-                                    <span className="line-through opacity-60">{sym}{it.price.toLocaleString()}</span>
+                                    <span className="line-through opacity-60">{sym}{Math.round(acc.rawRatePerPax).toLocaleString()}</span>
                                     <span className="ml-1 rounded bg-cyan-100 px-1 py-0.5 font-semibold text-cyan-800">
-                                      Cloudbeds → {sym}{Math.round(eff).toLocaleString()}
+                                      {Math.round(acc.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
                                     </span>
                                   </>
                                 ) : (
@@ -387,12 +395,11 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                                 )}
                               </div>
                             </div>
-                            <Input
-                              type="number"
+                            <NumberInput
                               min={0}
                               max={it.type === "check" ? 1 : undefined}
                               value={q}
-                              onChange={e => setQty(it.id, Number(e.target.value) || 0)}
+                              onChange={(n) => setQty(it.id, n)}
                               className="h-7 w-14 shrink-0 text-right text-xs"
                             />
                             <div

@@ -94,6 +94,16 @@ export interface CostItem {
   type: "qty" | "check";
   note?: string;
   contractDiscount?: number;
+  // 動態住宿項目專用 metadata (來自 hotel_room_types + Cloudbeds API).
+  // 有這個欄位 = 此項目是從飯店主檔來的 (price 已是 per-pax-per-night, 已套合約折扣).
+  // 沒這個欄位 = 靜態 DEFAULT_ITEMS 項目 (走原本 contractDiscount 邏輯).
+  _accommodation?: {
+    source: "cloudbeds_api" | "cloudbeds_cache" | "fallback";
+    rawRatePerPax: number;       // 原始 per-pax 牌價 (整房價 / pax_per_room), 未套折扣
+    contractDiscount: number;     // 0..1
+    propertyName: string;
+    warning?: string;
+  };
 }
 
 export const DEFAULT_ITEMS: CostItem[] = [
@@ -107,36 +117,8 @@ export const DEFAULT_ITEMS: CostItem[] = [
   { cat: "🚐 包車", id: "v_pps_enl", name: "PPS-ENL",       price: 5500,  ccy: "TWD", type: "check" },
   { cat: "🚐 包車", id: "v_pps_mnl", name: "PPS-MNL拼車",   price: 700,   ccy: "TWD", type: "check" },
 
-  // 住宿 - 鎮上
-  { cat: "🏨 住宿（鎮上）", id: "h_s_twin",  name: "S Resort Twin/Double", price: 2500, ccy: "PHP", type: "qty", note: "晚" },
-  { cat: "🏨 住宿（鎮上）", id: "h_s_ov",    name: "S Resort OV",          price: 5000, ccy: "PHP", type: "qty", note: "晚" },
-  { cat: "🏨 住宿（鎮上）", id: "h_h_mv",    name: "H Hotel MV",           price: 3250, ccy: "PHP", type: "qty", note: "晚" },
-  { cat: "🏨 住宿（鎮上）", id: "h_h_ov",    name: "H Hotel OV",           price: 3750, ccy: "PHP", type: "qty", note: "晚" },
-  { cat: "🏨 住宿（鎮上）", id: "h_h_fm",    name: "H Hotel FM",           price: 2200, ccy: "PHP", type: "qty", note: "晚" },
-
-  // 住宿 - LIO/PCL
-  { cat: "🏝 住宿（LIO/PCL）", id: "h_pcl_ex_studio", name: "PCL Ex Studio",       price: 6000, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏝 住宿（LIO/PCL）", id: "h_pcl_ex_loft",   name: "PCL Ex Loft (4人)",   price: 4000, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏝 住宿（LIO/PCL）", id: "h_pcl_pres",      name: "PCL Presidenti Loft", price: 5950, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-
-  // 住宿 - Nacpan
-  { cat: "🌴 住宿（Nacpan）", id: "n_nbr",    name: "NBR (Nacpan Beach Resort)", price: 3250, ccy: "PHP", type: "qty", note: "晚" },
-  { cat: "🌴 住宿（Nacpan）", id: "n_nbg",    name: "NBG (Nacpan Glamping)",     price: 3250, ccy: "PHP", type: "qty", note: "晚" },
-  { cat: "🌴 住宿（Nacpan）", id: "n_villa",  name: "Villa",                     price: 3000, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🌴 住宿（Nacpan）", id: "n_villa_l",name: "Villa 樓中樓",              price: 4500, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-
-  // 住宿 - J Hostel
-  { cat: "🏚 住宿（J Hostel）", id: "j_bunk",   name: "Bunk",       price: 1100, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏚 住宿（J Hostel）", id: "j_double", name: "Double",     price: 1225, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏚 住宿（J Hostel）", id: "j_queen",  name: "Queen",      price: 1365, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏚 住宿（J Hostel）", id: "j_fam34",  name: "Family 3-4", price: 1100, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏚 住宿（J Hostel）", id: "j_fam56",  name: "Family 5-6", price: 980,  ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-
-  // 住宿 - Casa Ceilie
-  { cat: "🏡 住宿（Casa Ceilie）", id: "c_small",  name: "Small",       price: 1350, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏡 住宿（Casa Ceilie）", id: "c_double", name: "Double/Twin", price: 1050, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏡 住宿（Casa Ceilie）", id: "c_triple", name: "Triple/Quad", price: 900,  ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏡 住宿（Casa Ceilie）", id: "c_5_8",    name: "5-8人房",     price: 770,  ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
+  // 住宿全部從 hotel_room_types 主檔動態載入 (見 _shared.tsx useHotelAccommodationItems).
+  // 假期/跨年加價是「在原房價之上的加價」, 仍當靜態項目, 客服需要時手動加.
 
   // 假期/跨年
   { cat: "🎊 假期/跨年加價", id: "p_s",       name: "假期 S 加價",            price: 3370, ccy: "PHP", type: "qty", note: "晚" },
@@ -144,10 +126,6 @@ export const DEFAULT_ITEMS: CostItem[] = [
   { cat: "🎊 假期/跨年加價", id: "p_h_ov",    name: "假期 H OV 加價",         price: 5625, ccy: "PHP", type: "qty", note: "晚" },
   { cat: "🎊 假期/跨年加價", id: "p_nacpan",  name: "假期 Nacpan 加價",       price: 5250, ccy: "PHP", type: "qty", note: "晚" },
   { cat: "🎊 假期/跨年加價", id: "p_ny_s",    name: "跨年 S Resort 加價",     price: 4000, ccy: "PHP", type: "qty", note: "晚" },
-
-  // Sibaltan
-  { cat: "🏖 住宿（Sibaltan）", id: "s_ursula", name: "Ursula", price: 1500, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
-  { cat: "🏖 住宿（Sibaltan）", id: "s_isla",   name: "Isla",   price: 6000, ccy: "PHP", type: "qty", note: "晚", contractDiscount: 0.65 },
 
   // PIG Island
   { cat: "🐷 PIG Island", id: "o_pig", name: "PIG Island (Isla)", price: 4830, ccy: "PHP", type: "qty", note: "次" },
@@ -304,14 +282,11 @@ export const SEASON_MARGIN = {
 // ------------------------------------------------------------
 // 計算
 // ------------------------------------------------------------
-// Cloudbeds 即時價: { [legacy_item_id]: per pax / 每晚 (已套合約折扣 + 攤分到每人) }
-// 由 useHotelLivePrices 從 /api/cloudbeds/rate 撈到, 覆蓋 DEFAULT_ITEMS 寫死的價.
-export type LivePriceMap = Record<string, { perPaxPerNight: number }>;
-
-// 取得實付單價: 優先 Cloudbeds 即時價, 沒有就用 DEFAULT_ITEMS (含 contractDiscount)
-export function getEffectivePrice(item: CostItem, livePrices?: LivePriceMap): number {
-  const live = livePrices?.[item.id];
-  if (live) return live.perPaxPerNight;
+// 取得實付單價:
+//   - 動態住宿項目 (有 _accommodation): item.price 已是 per-pax-per-night, 不再套折扣
+//   - 靜態 DEFAULT_ITEMS: 有 contractDiscount 就套, 沒有就直接用 price
+export function getEffectivePrice(item: CostItem): number {
+  if (item._accommodation) return item.price;
   return item.contractDiscount ? item.price * item.contractDiscount : item.price;
 }
 
@@ -328,7 +303,7 @@ export function calcCost(
   tgType: TgType,
   days: number,
   rate: number,
-  livePrices?: LivePriceMap,
+  catalog: CostItem[] = DEFAULT_ITEMS,
 ): CostResult {
   let totalPHP = 0;
   let totalTWD = 0;
@@ -336,9 +311,9 @@ export function calcCost(
 
   for (const [id, q] of Object.entries(qtyMap)) {
     if (!q) continue;
-    const item = DEFAULT_ITEMS.find(it => it.id === id);
+    const item = catalog.find(it => it.id === id);
     if (!item) continue;
-    const p = getEffectivePrice(item, livePrices);
+    const p = getEffectivePrice(item);
     const lt = q * p;
     if (item.ccy === "PHP") totalPHP += lt;
     else                    totalTWD += lt;
@@ -466,14 +441,14 @@ export function calcPartnerScenariosForCustom(
     tgDays: number;
     month: number;
     discount: number;
-    livePrices?: LivePriceMap;
+    catalog?: CostItem[];
   },
 ): PartnerScenario[] {
-  const { items, tgType, tgDays, month, discount, livePrices } = args;
+  const { items, tgType, tgDays, month, discount, catalog } = args;
   const result: PartnerScenario[] = [];
 
   for (let p = 2; p <= 7; p++) {
-    const q = getCustomQuote({ items, pax: p, tgType, tgDays, month, livePrices });
+    const q = getCustomQuote({ items, pax: p, tgType, tgDays, month, catalog });
     const { partnerSell, netProfit, netMargin } = calcPartnerNet(q.suggested, q.minPrice, discount);
     result.push({
       pax: p,
@@ -494,14 +469,14 @@ export function getCustomQuote(args: {
   tgType: TgType;
   tgDays: number;
   month: number;
-  livePrices?: LivePriceMap;
+  catalog?: CostItem[];
 }) {
-  const { items, pax, tgType, tgDays, month, livePrices } = args;
+  const { items, pax, tgType, tgDays, month, catalog } = args;
   const peak = isPeak(month);
   const seasonKey: Season = peak ? "peak" : "low";
   const targetMargin = SEASON_MARGIN[seasonKey];
 
-  const cost = calcCost(items, pax, tgType, tgDays, DEFAULTS.rate, livePrices);
+  const cost = calcCost(items, pax, tgType, tgDays, DEFAULTS.rate, catalog);
   const opexPP = opexPerPaxTWD(DEFAULTS.monthlyOpexTWD, DEFAULTS.monthlyPax);
   const minPrice = Math.round(cost.totalTWD + opexPP);
 
