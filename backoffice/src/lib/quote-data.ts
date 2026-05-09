@@ -304,8 +304,14 @@ export const SEASON_MARGIN = {
 // ------------------------------------------------------------
 // 計算
 // ------------------------------------------------------------
-// 取得實付單價：第二組房型（標 contractDiscount）會自動套合約折扣
-export function getEffectivePrice(item: CostItem): number {
+// Cloudbeds 即時價: { [legacy_item_id]: per pax / 每晚 (已套合約折扣 + 攤分到每人) }
+// 由 useHotelLivePrices 從 /api/cloudbeds/rate 撈到, 覆蓋 DEFAULT_ITEMS 寫死的價.
+export type LivePriceMap = Record<string, { perPaxPerNight: number }>;
+
+// 取得實付單價: 優先 Cloudbeds 即時價, 沒有就用 DEFAULT_ITEMS (含 contractDiscount)
+export function getEffectivePrice(item: CostItem, livePrices?: LivePriceMap): number {
+  const live = livePrices?.[item.id];
+  if (live) return live.perPaxPerNight;
   return item.contractDiscount ? item.price * item.contractDiscount : item.price;
 }
 
@@ -322,6 +328,7 @@ export function calcCost(
   tgType: TgType,
   days: number,
   rate: number,
+  livePrices?: LivePriceMap,
 ): CostResult {
   let totalPHP = 0;
   let totalTWD = 0;
@@ -331,7 +338,7 @@ export function calcCost(
     if (!q) continue;
     const item = DEFAULT_ITEMS.find(it => it.id === id);
     if (!item) continue;
-    const p = getEffectivePrice(item);
+    const p = getEffectivePrice(item, livePrices);
     const lt = q * p;
     if (item.ccy === "PHP") totalPHP += lt;
     else                    totalTWD += lt;
@@ -459,13 +466,14 @@ export function calcPartnerScenariosForCustom(
     tgDays: number;
     month: number;
     discount: number;
+    livePrices?: LivePriceMap;
   },
 ): PartnerScenario[] {
-  const { items, tgType, tgDays, month, discount } = args;
+  const { items, tgType, tgDays, month, discount, livePrices } = args;
   const result: PartnerScenario[] = [];
 
   for (let p = 2; p <= 7; p++) {
-    const q = getCustomQuote({ items, pax: p, tgType, tgDays, month });
+    const q = getCustomQuote({ items, pax: p, tgType, tgDays, month, livePrices });
     const { partnerSell, netProfit, netMargin } = calcPartnerNet(q.suggested, q.minPrice, discount);
     result.push({
       pax: p,
@@ -486,13 +494,14 @@ export function getCustomQuote(args: {
   tgType: TgType;
   tgDays: number;
   month: number;
+  livePrices?: LivePriceMap;
 }) {
-  const { items, pax, tgType, tgDays, month } = args;
+  const { items, pax, tgType, tgDays, month, livePrices } = args;
   const peak = isPeak(month);
   const seasonKey: Season = peak ? "peak" : "low";
   const targetMargin = SEASON_MARGIN[seasonKey];
 
-  const cost = calcCost(items, pax, tgType, tgDays, DEFAULTS.rate);
+  const cost = calcCost(items, pax, tgType, tgDays, DEFAULTS.rate, livePrices);
   const opexPP = opexPerPaxTWD(DEFAULTS.monthlyOpexTWD, DEFAULTS.monthlyPax);
   const minPrice = Math.round(cost.totalTWD + opexPP);
 

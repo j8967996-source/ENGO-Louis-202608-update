@@ -14,13 +14,22 @@ import {
   calcPartnerScenariosForCustom,
   type CostItem, type TgType,
 } from "@/lib/quote-data";
-import { PAX_OPTIONS, MONTHS, ExportDialog, AdminBreakdown, PartnerDiscount, usePartnerDiscount } from "./_shared";
+import {
+  PAX_OPTIONS, MONTHS, ExportDialog, AdminBreakdown, PartnerDiscount,
+  usePartnerDiscount, useHotelLivePrices,
+} from "./_shared";
 
 export function CustomQuote({ admin }: { admin: boolean }) {
   const [pax, setPax] = useState(4);
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [tgType, setTgType] = useState<TgType>("PV");
   const [tgDays, setTgDays] = useState(0);
+  // 預設 check-in 為「所選月份的 1 號」(從 useState lazy init 取最初 month)
+  const [checkInDate, setCheckInDate] = useState(() => {
+    const m = new Date().getMonth() + 1;
+    const y = new Date().getFullYear();
+    return `${y}-${String(m).padStart(2, "0")}-01`;
+  });
   const [items, setItems] = useState<Record<string, number>>({});
   const [presetName, setPresetName] = useState<string>("");
   const [openCats, setOpenCats] = useState<Record<string, boolean>>({});
@@ -28,9 +37,16 @@ export function CustomQuote({ admin }: { admin: boolean }) {
   const [exportText, setExportText] = useState("");
   const [partnerDiscount, setPartnerDiscount] = usePartnerDiscount();
 
+  // 拉 Cloudbeds 即時價, 覆蓋 DEFAULT_ITEMS 寫死的住宿價.
+  // 沒對應 / API 失敗 / 沒填 check-in 都會自動 fallback 到 DEFAULT_ITEMS.
+  const { prices: livePrices, loading: pricesLoading, hasFallback } = useHotelLivePrices({
+    activeItems: items,
+    checkInDate,
+  });
+
   const result = useMemo(
-    () => getCustomQuote({ items, pax, tgType, tgDays, month }),
-    [items, pax, tgType, tgDays, month],
+    () => getCustomQuote({ items, pax, tgType, tgDays, month, livePrices }),
+    [items, pax, tgType, tgDays, month, livePrices],
   );
 
   const hasAnyItem = useMemo(
@@ -39,8 +55,8 @@ export function CustomQuote({ admin }: { admin: boolean }) {
   );
 
   const partnerScenarios = useMemo(
-    () => (admin && hasAnyItem ? calcPartnerScenariosForCustom({ items, tgType, tgDays, month, discount: partnerDiscount }) : []),
-    [admin, hasAnyItem, items, tgType, tgDays, month, partnerDiscount],
+    () => (admin && hasAnyItem ? calcPartnerScenariosForCustom({ items, tgType, tgDays, month, discount: partnerDiscount, livePrices }) : []),
+    [admin, hasAnyItem, items, tgType, tgDays, month, partnerDiscount, livePrices],
   );
 
   // 按類別分組
@@ -189,7 +205,12 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                 <button
                   key={m}
                   type="button"
-                  onClick={() => setMonth(m)}
+                  onClick={() => {
+                    setMonth(m);
+                    // 月份變了, check-in 跟著跳到該月 1 號 (Cloudbeds 查價基準)
+                    const y = new Date().getFullYear();
+                    setCheckInDate(`${y}-${String(m).padStart(2, "0")}-01`);
+                  }}
                   className={`min-w-[40px] rounded-md border px-1.5 py-1 text-xs transition-colors ${
                     month === m
                       ? "border-[#74a2b4] bg-[#74a2b4] font-semibold text-white"
@@ -207,6 +228,28 @@ export function CustomQuote({ admin }: { admin: boolean }) {
             ) : (
               <Badge className="bg-emerald-100 text-[10px] text-emerald-800 hover:bg-emerald-100">
                 淡季 · 目標毛利 45%
+              </Badge>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="w-14 shrink-0 text-[11px] font-medium text-muted-foreground">查價日</span>
+            <Input
+              type="date"
+              value={checkInDate}
+              onChange={(e) => setCheckInDate(e.target.value)}
+              className="h-8 w-36 text-xs"
+            />
+            <span className="text-[10px] text-muted-foreground">
+              用這天查 Cloudbeds 房價 (預設該月 1 號)
+            </span>
+            {pricesLoading && (
+              <Badge className="bg-sky-100 text-[10px] text-sky-800 hover:bg-sky-100">
+                查價中...
+              </Badge>
+            )}
+            {!pricesLoading && hasFallback && (
+              <Badge className="bg-amber-100 text-[10px] text-amber-800 hover:bg-amber-100" title="部分住宿 Cloudbeds 抓不到, 用 fallback 價">
+                ⚠ 部分用 fallback
               </Badge>
             )}
           </div>
@@ -280,7 +323,8 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                         const q = items[it.id] || 0;
                         const active = q > 0;
                         const sym = it.ccy === "TWD" ? "NT$" : "₱";
-                        const eff = getEffectivePrice(it);
+                        const live = livePrices[it.id];
+                        const eff = getEffectivePrice(it, livePrices);
                         const lt = q * eff;
                         return (
                           <div
@@ -306,13 +350,40 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                                     /{it.note}
                                   </span>
                                 )}
+                                {live && (live.source === "cloudbeds_api" || live.source === "cloudbeds_cache") && (
+                                  <span
+                                    className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-semibold text-emerald-800"
+                                    title={`Cloudbeds 即時價 (${live.source === "cloudbeds_cache" ? "cache" : "live"})`}
+                                  >
+                                    CB
+                                  </span>
+                                )}
+                                {live && live.source === "fallback" && (
+                                  <span
+                                    className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold text-amber-800"
+                                    title={live.warning || "Cloudbeds 抓不到, 用 fallback"}
+                                  >
+                                    fallback
+                                  </span>
+                                )}
                               </div>
                               <div className="mt-0.5 text-[10px] text-muted-foreground">
-                                {sym}{it.price.toLocaleString()}
-                                {it.contractDiscount && (
-                                  <span className="ml-1 rounded bg-emerald-100 px-1 py-0.5 font-semibold text-emerald-800">
-                                    {Math.round(it.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
-                                  </span>
+                                {live ? (
+                                  <>
+                                    <span className="line-through opacity-60">{sym}{it.price.toLocaleString()}</span>
+                                    <span className="ml-1 rounded bg-cyan-100 px-1 py-0.5 font-semibold text-cyan-800">
+                                      Cloudbeds → {sym}{Math.round(eff).toLocaleString()}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    {sym}{it.price.toLocaleString()}
+                                    {it.contractDiscount && (
+                                      <span className="ml-1 rounded bg-emerald-100 px-1 py-0.5 font-semibold text-emerald-800">
+                                        {Math.round(it.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
+                                      </span>
+                                    )}
+                                  </>
                                 )}
                               </div>
                             </div>

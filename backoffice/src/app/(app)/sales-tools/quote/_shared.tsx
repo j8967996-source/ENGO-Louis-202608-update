@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Copy, Handshake } from "lucide-react";
 import { toast } from "sonner";
+import { createClient } from "@/lib/supabase/client";
 import type { PartnerScenario } from "@/lib/quote-data";
 
 export const PARTNER_DISCOUNT_KEY = "elnido_quote_partner_discount";
@@ -148,6 +149,129 @@ export function AdminBreakdown({
 // ============================================================
 // 給定當前 pax 的原售價 + 合作試算對照表，admin 輸入「每人扣減多少」
 // 即時看到合作價、合作淨利率、各人數對照表 + 健康燈號。
+// ================================================================
+// Hotel live prices (Cloudbeds 即時牌價, 透過 /api/cloudbeds/rate 撈)
+// ================================================================
+//
+// 用法:
+//   const { prices, loading, hasFallback } = useHotelLivePrices({
+//     activeItems,                            // { [legacy_item_id]: qty }
+//     checkInDate: "2026-05-09",
+//   });
+// 然後把 prices 傳給 getCustomQuote / calcCost 的 livePrices 參數.
+//
+// 行為:
+//   - mount 時抓一次 hotel_room_types 的 legacy_item_id → row id 對照表
+//   - activeItems 有變或 checkInDate 改 → 對所有「有 legacy 對應 + qty>0」的住宿
+//     並行打 /api/cloudbeds/rate (check_out 預設 = check_in + 1 天, 拿單晚均價)
+//   - 沒設 checkInDate / 沒對應 / Cloudbeds 失敗 → 自動 fallback 到 quote-data.ts 寫死的 price
+//
+// 注意: 多晚住宿的價格波動沒處理 (永遠拿單日價當每晚價). 若日後需要更精準,
+// 可在 quote 頁讓使用者填 check-out, 把 days 帶進來算實際日期區間平均.
+export interface LivePrice {
+  perPaxPerNight: number;
+  source: "cloudbeds_api" | "cloudbeds_cache" | "fallback";
+  warning?: string;
+  ccy: string;
+}
+
+export function useHotelLivePrices({
+  activeItems,
+  checkInDate,
+}: {
+  activeItems: Record<string, number>;
+  checkInDate: string; // 'YYYY-MM-DD' 或 ''
+}): {
+  prices: Record<string, LivePrice>;
+  loading: boolean;
+  hasFallback: boolean; // 任何一筆走 fallback (Cloudbeds 抓不到) → UI 可警告
+  ready: boolean;       // 對照表載入完
+} {
+  const supabase = useMemo(() => createClient(), []);
+  const [mapping, setMapping] = useState<Record<string, string> | null>(null);
+  const [prices, setPrices] = useState<Record<string, LivePrice>>({});
+  const [loading, setLoading] = useState(false);
+
+  // 一次撈 legacy_item_id → hotel_room_types.id 對照表
+  useEffect(() => {
+    let cancelled = false;
+    supabase
+      .from("hotel_room_types")
+      .select("id, legacy_item_id")
+      .not("legacy_item_id", "is", null)
+      .then(({ data }) => {
+        if (cancelled) return;
+        const m: Record<string, string> = {};
+        for (const r of (data ?? []) as { id: string; legacy_item_id: string | null }[]) {
+          if (r.legacy_item_id) m[r.legacy_item_id] = r.id;
+        }
+        setMapping(m);
+      });
+    return () => { cancelled = true; };
+  }, [supabase]);
+
+  // 用「有對應 + qty>0 的 legacy_item_id 排序後 join」當依賴 key,
+  // 避免把 activeItems 物件當依賴造成多餘 fetch.
+  const activeIdsKey = useMemo(() => {
+    if (!mapping) return "";
+    return Object.entries(activeItems)
+      .filter(([, q]) => q > 0)
+      .filter(([id]) => mapping[id])
+      .map(([id]) => id)
+      .sort()
+      .join(",");
+  }, [activeItems, mapping]);
+
+  useEffect(() => {
+    if (!mapping || !checkInDate || !activeIdsKey) {
+      setPrices({});
+      return;
+    }
+    const ids = activeIdsKey.split(",").filter(Boolean);
+    let cancelled = false;
+    setLoading(true);
+
+    const checkOutDate = new Date(new Date(checkInDate).getTime() + 86400000)
+      .toISOString().slice(0, 10);
+
+    Promise.all(
+      ids.map(async (legacyId): Promise<readonly [string, LivePrice | null]> => {
+        const roomTypeId = mapping[legacyId];
+        try {
+          const res = await fetch(
+            `/api/cloudbeds/rate?room_type_id=${roomTypeId}&check_in=${checkInDate}&check_out=${checkOutDate}`,
+          );
+          if (!res.ok) return [legacyId, null] as const;
+          const data = await res.json();
+          if (typeof data.per_pax_per_night !== "number") return [legacyId, null] as const;
+          return [
+            legacyId,
+            {
+              perPaxPerNight: data.per_pax_per_night,
+              source: data.source,
+              warning: data.warning,
+              ccy: data.ccy,
+            },
+          ] as const;
+        } catch {
+          return [legacyId, null] as const;
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const next: Record<string, LivePrice> = {};
+      for (const [id, p] of results) if (p) next[id] = p;
+      setPrices(next);
+      setLoading(false);
+    });
+
+    return () => { cancelled = true; };
+  }, [activeIdsKey, checkInDate, mapping]);
+
+  const hasFallback = Object.values(prices).some((p) => p.source === "fallback");
+  return { prices, loading, hasFallback, ready: mapping !== null };
+}
+
 // discount 值會記在 localStorage（per-browser），跨 tab/重整都記住。
 export function usePartnerDiscount(): [number, (n: number) => void] {
   const [discount, setDiscount] = useState(0);
