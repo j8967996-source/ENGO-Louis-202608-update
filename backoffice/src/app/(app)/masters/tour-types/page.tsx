@@ -193,49 +193,6 @@ export default function TourTypesPage() {
     }
   }
 
-  async function applyTemplateToBookings() {
-    if (!editing?.id) return;
-    if (!confirm(`Apply current templates to ALL existing bookings with this tour type?\n\nThis will replace template items (is_template_item = true) in those bookings. Custom items will not be affected.`)) return;
-
-    // Fetch all bookings with this tour type
-    const { data: bookings } = await supabase
-      .from("bookings").select("id, start_date").eq("tour_type_id", editing.id);
-    if (!bookings || bookings.length === 0) { toast.info("No bookings found for this tour type"); return; }
-
-    // Fetch current templates
-    const { data: templates } = await supabase
-      .from("tour_type_templates")
-      .select("*, service_items(id, unit_type)")
-      .eq("tour_type_id", editing.id)
-      .order("sort_order").order("day_number");
-    if (!templates || templates.length === 0) { toast.error("No templates defined"); return; }
-
-    let updated = 0;
-    for (const booking of bookings) {
-      // Fetch guest count
-      const { data: guests } = await supabase
-        .from("guests").select("id").eq("booking_id", booking.id).eq("is_cancelled", false);
-      const paxCount = guests?.length || 1;
-
-      // Delete existing template items
-      await supabase.from("order_items").delete()
-        .eq("booking_id", booking.id).eq("is_template_item", true);
-
-      // Re-insert from template
-      const [sy, sm, sd] = booking.start_date.split("-").map(Number);
-      const rows = templates.map((t: any) => {
-        const itemDate = new Date(sy, sm - 1, sd);
-        if (t.day_number) itemDate.setDate(itemDate.getDate() + t.day_number - 1);
-        const dateStr = itemDate.toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
-        const qty = t.service_items?.unit_type === "pax" ? t.quantity_ratio * paxCount : t.quantity_ratio;
-        return { booking_id: booking.id, service_item_id: t.service_item_id, service_date: dateStr, quantity: qty, unit_price: 0, total_price: 0, is_template_item: true };
-      });
-      await supabase.from("order_items").insert(rows);
-      updated++;
-    }
-    toast.success(`Updated ${updated} bookings`);
-  }
-
   async function deleteTemplate(id: string) {
     if (!window.confirm("確定刪除這筆 template？")) return;
     const { error } = await supabase.from("tour_type_templates").delete().eq("id", id);
@@ -441,15 +398,6 @@ export default function TourTypesPage() {
                           ))}
                         </select>
                       </div>
-                    )}
-                    {templateRows.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={applyTemplateToBookings}
-                        className="rounded-md border border-[#74a2b4] px-3 py-1 text-xs font-medium text-[#74a2b4] hover:bg-[#74a2b4]/10"
-                      >
-                        ↓ Apply to existing bookings
-                      </button>
                     )}
                     </div>
                   </div>

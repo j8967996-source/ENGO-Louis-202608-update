@@ -7,7 +7,7 @@ import { formatDateTime } from "@/lib/utils";
 import {
   CalendarDays, BookOpen, Users, Map, ScanLine,
   Compass, UserCheck, Package, Tag, CreditCard, UserCog, Layers,
-  MessageSquare, Bot, Database, Waves, ChevronLeft, Receipt, Calculator, Hotel,
+  MessageSquare, Bot, Database, Waves, ChevronLeft, ChevronDown, Receipt, Calculator, Hotel,
 } from "lucide-react";
 import { useSidebar } from "./sidebar-context";
 import { canAccessPath, type Role } from "@/lib/permissions";
@@ -74,6 +74,28 @@ export function AppSidebar({ username, role }: { username: string; role: Role | 
   const [unreadCount, setUnreadCount] = useState(0);
   const [showNotifications, setShowNotifications] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  // Collapsed section labels — persisted across reloads via localStorage.
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
+
+  // Load collapse state once on mount.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("sidebar-collapsed-sections");
+      if (saved) setCollapsedSections(new Set(JSON.parse(saved)));
+    } catch {}
+  }, []);
+
+  function toggleSection(label: string) {
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      try {
+        localStorage.setItem("sidebar-collapsed-sections", JSON.stringify([...next]));
+      } catch {}
+      return next;
+    });
+  }
 
   // 收 sidebar 時順手關 dropdown, 避免手機收合動畫帶著一大坨通知 DOM 一起滑, GPU 卡頓
   useEffect(() => {
@@ -159,29 +181,39 @@ export function AppSidebar({ username, role }: { username: string; role: Role | 
     // 依角色過濾, 進不去的就連選單都不顯示
     const visible = items.filter((item) => canAccessPath(role, item.href));
     if (visible.length === 0) return null;
+    const isCollapsed = collapsedSections.has(label);
     return (
       <div className="mb-6">
-        <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-white/70">
-          {label}
-        </p>
-        <ul className="space-y-1">
-          {visible.map((item) => (
-            <li key={item.href}>
-              <a
-                href={item.href}
-                onClick={() => { if (window.innerWidth < 768) close(); }}
-                className={`flex items-center gap-3 rounded-md px-3 py-2 text-[15px] font-medium transition-colors ${
-                  isActive(item.href)
-                    ? "bg-white/25 text-white font-semibold"
-                    : "text-white/70 hover:bg-white/15 hover:text-white"
-                }`}
-              >
-                <item.icon className="h-4 w-4 shrink-0" />
-                {item.title}
-              </a>
-            </li>
-          ))}
-        </ul>
+        <button
+          type="button"
+          onClick={() => toggleSection(label)}
+          className="mb-2 flex w-full items-center justify-between px-3 text-[11px] font-semibold uppercase tracking-wider text-white/70 hover:text-white transition-colors"
+        >
+          <span>{label}</span>
+          <ChevronDown
+            className={`h-3.5 w-3.5 transition-transform ${isCollapsed ? "-rotate-90" : ""}`}
+          />
+        </button>
+        {!isCollapsed && (
+          <ul className="space-y-1">
+            {visible.map((item) => (
+              <li key={item.href}>
+                <a
+                  href={item.href}
+                  onClick={() => { if (window.innerWidth < 768) close(); }}
+                  className={`flex items-center gap-3 rounded-md px-3 py-2 text-[15px] font-medium transition-colors ${
+                    isActive(item.href)
+                      ? "bg-white/25 text-white font-semibold"
+                      : "text-white/70 hover:bg-white/15 hover:text-white"
+                  }`}
+                >
+                  <item.icon className="h-4 w-4 shrink-0" />
+                  {item.title}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     );
   }

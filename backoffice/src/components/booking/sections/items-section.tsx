@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { DatePicker } from "@/components/ui/date-picker";
-import { Trash2, Pencil, Plus, GripVertical } from "lucide-react";
+import { Trash2, Pencil, Plus, GripVertical, RefreshCw, AlertTriangle } from "lucide-react";
 import {
   DndContext, DragEndEvent, PointerSensor, useSensor, useSensors, closestCenter,
 } from "@dnd-kit/core";
@@ -124,11 +124,14 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
   const supabase = createClient();
   const [items, setItems] = useState<OrderItem[]>([]);
   const [serviceItems, setServiceItems] = useState<ServiceItem[]>([]);
-  const [activePax, setActivePax] = useState(1);
+  // totalPax: ALL guests on the booking, INCLUDING cancelled.
+  // Cancelled guests stay in the billing basis; refunds are handled as folio adjustments.
+  const [totalPax, setTotalPax] = useState<number | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Partial<OrderItem> | null>(null);
   const [editEndDate, setEditEndDate] = useState(""); // for multi-day range (add only)
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [fetchDone, setFetchDone] = useState(false);
   const [templateLoaded, setTemplateLoaded] = useState(false);
 
@@ -186,24 +189,25 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
     supabase.from("service_items").select("id, code, name, color, unit_type, category, subcategory")
       .eq("active", true).order("category").order("subcategory").order("code")
       .then(({ data }) => setServiceItems(data || []));
-    // Fetch active pax count
-    supabase.from("guests").select("id").eq("booking_id", booking.id).eq("is_cancelled", false)
-      .then(({ data }) => setActivePax(data?.length || 1));
+    // Total pax: count ALL guests (cancelled stay in billing basis, see totalPax declaration)
+    supabase.from("guests").select("id").eq("booking_id", booking.id)
+      .then(({ data }) => setTotalPax(data?.length || 1));
     // Fetch default revenue transaction code
     supabase.from("transaction_codes").select("id").eq("type", "revenue").eq("active", true).order("code").limit(1)
       .then(({ data }) => setRevenueTxCodeId(data?.[0]?.id || null));
   }, [fetchItems, booking.id]);
 
-  // Load template only after initial fetch confirms 0 items
+  // Load template only after BOTH initial fetch + pax count are ready
+  // (otherwise template items get qty=1 from stale closure when guests query is slower)
   useEffect(() => {
-    if (fetchDone && !templateLoaded && items.length === 0 && booking.tour_type_id) {
+    if (fetchDone && totalPax !== null && !templateLoaded && items.length === 0 && booking.tour_type_id) {
       setTemplateLoaded(true);
-      loadTemplate();
+      loadTemplate(totalPax);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchDone, items.length]);
+  }, [fetchDone, items.length, totalPax]);
 
-  async function loadTemplate() {
+  async function loadTemplate(paxCount: number) {
     const { data: templates } = await supabase
       .from("tour_type_templates")
       .select("*, service_items(id, code, name, color, unit_type)")
@@ -211,8 +215,6 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
       .order("sort_order").order("day_number");
 
     if (!templates || templates.length === 0) return;
-
-    const paxCount = activePax || 1;
     const [sy, sm, sd] = booking.start_date.split("-").map(Number);
     const rows = templates.map((t: any) => {
       const itemDate = new Date(sy, sm - 1, sd);
@@ -233,7 +235,8 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
       };
     });
 
-    // Lookup prices
+    // Lookup prices: SUM all matching rows (supports base + holiday surcharge etc.)
+    // Tier filter uses paxCount so 2-pax-only and 3+-only tiers don't double up.
     for (const row of rows) {
       const { data: prices } = await supabase
         .from("service_item_prices").select("unit_price")
@@ -241,9 +244,10 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
         .eq("tour_type_id", booking.tour_type_id)
         .lte("effective_from", row.service_date)
         .gte("effective_to", row.service_date)
-        .order("tier_min").limit(1);
+        .lte("tier_min", paxCount)
+        .or(`tier_max.is.null,tier_max.gte.${paxCount}`);
       if (prices && prices.length > 0) {
-        row.unit_price = prices[0].unit_price;
+        row.unit_price = prices.reduce((s, p: any) => s + Number(p.unit_price), 0);
         row.total_price = row.quantity * row.unit_price;
       }
     }
@@ -254,13 +258,18 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
   }
 
   async function resolvePrice(serviceItemId: string, date: string) {
+    // Same SUM-with-tier-filter logic as loadTemplate, see comment there.
+    // Falls back to pax=1 when totalPax not yet loaded (catch-all rows still match).
+    const pax = totalPax ?? 1;
     const { data: prices } = await supabase
       .from("service_item_prices").select("unit_price")
       .eq("service_item_id", serviceItemId)
       .eq("tour_type_id", booking.tour_type_id)
       .lte("effective_from", date).gte("effective_to", date)
-      .order("tier_min").limit(1);
-    return prices?.[0]?.unit_price || 0;
+      .lte("tier_min", pax)
+      .or(`tier_max.is.null,tier_max.gte.${pax}`);
+    if (!prices || prices.length === 0) return 0;
+    return prices.reduce((s, p: any) => s + Number(p.unit_price), 0);
   }
 
   async function resolveServicePrice(s: ServiceItem, date: string): Promise<number> {
@@ -295,7 +304,7 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
 
   async function handleSelectService(s: ServiceItem) {
     setSelectedService(s);
-    const defaultQty = s.unit_type === "pax" ? activePax : 1;
+    const defaultQty = s.unit_type === "pax" ? (totalPax ?? 1) : 1;
     const date = editing?.service_date || booking.start_date;
     const price = date ? await resolveServicePrice(s, date) : (s.default_price || 0);
     setEditing((p) => p ? {
@@ -377,7 +386,44 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
     fetchItems();
   }
 
+  // Sync template + pax-type rows to current totalPax. Skips:
+  //   - non-template rows (user manually added → respect their qty)
+  //   - non-pax unit_type rows (day/round → not driven by guest count)
+  //   - rows already at the right qty
+  async function syncToPax() {
+    if (totalPax == null) return;
+    const targets = items.filter(
+      (i) => i.is_template_item && i.service_items?.unit_type === "pax" && i.quantity !== totalPax,
+    );
+    if (targets.length === 0) {
+      toast.info("All template pax rows already match current pax count");
+      return;
+    }
+    setSyncing(true);
+    const errors: string[] = [];
+    for (const i of targets) {
+      const newTotal = totalPax * Number(i.unit_price);
+      const { error } = await supabase
+        .from("order_items")
+        .update({ quantity: totalPax, total_price: newTotal })
+        .eq("id", i.id);
+      if (error) errors.push(error.message);
+    }
+    setSyncing(false);
+    if (errors.length > 0) {
+      toast.error(`Sync failed: ${errors[0]}`);
+    } else {
+      toast.success(`Synced ${targets.length} item(s) to ${totalPax} pax`);
+    }
+    fetchItems();
+  }
+
   const grandTotal = items.reduce((sum, i) => sum + Number(i.total_price), 0);
+
+  // Detect template + pax-type rows whose qty doesn't match current pax — prompt user to sync.
+  const paxMismatchCount = totalPax == null ? 0 : items.filter(
+    (i) => i.is_template_item && i.service_items?.unit_type === "pax" && i.quantity !== totalPax,
+  ).length;
 
   const dateGroups = items.reduce((acc, item) => {
     const d = item.service_date;
@@ -408,10 +454,37 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
           <span className="text-xs text-[#6b7280]">
             Total: <span className="font-semibold text-[#111827]">{grandTotal.toLocaleString()}</span>
           </span>
+          {totalPax != null && (
+            <span className="text-xs text-[#6b7280]">
+              Pax: <span className="font-semibold text-[#111827]">{totalPax}</span>
+            </span>
+          )}
+          {paxMismatchCount > 0 && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-700"
+              title={`${paxMismatchCount} template pax row(s) don't match current pax (${totalPax}). Click "Sync to pax" to fix.`}
+            >
+              <AlertTriangle className="h-3 w-3" />
+              {paxMismatchCount} row{paxMismatchCount > 1 ? "s" : ""} ≠ {totalPax} pax
+            </span>
+          )}
         </div>
-        <button onClick={openAdd} className="flex items-center gap-1 rounded-md bg-[#74a2b4] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#628d9e]">
-          <Plus className="h-3.5 w-3.5" /> Add Item
-        </button>
+        <div className="flex items-center gap-2">
+          {paxMismatchCount > 0 && (
+            <button
+              onClick={syncToPax}
+              disabled={syncing}
+              className="flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+              title="Recalculate qty for template + pax-type rows. Manually edited rows are not touched."
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+              {syncing ? "Syncing..." : "Sync to pax"}
+            </button>
+          )}
+          <button onClick={openAdd} className="flex items-center gap-1 rounded-md bg-[#74a2b4] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#628d9e]">
+            <Plus className="h-3.5 w-3.5" /> Add Item
+          </button>
+        </div>
       </div>
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>

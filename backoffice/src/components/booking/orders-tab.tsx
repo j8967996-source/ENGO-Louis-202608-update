@@ -3,7 +3,6 @@
 import { GuestsSection } from "./sections/guests-section";
 import { FlightsSection } from "./sections/flights-section";
 import { HotelSection } from "./sections/hotel-section";
-import { ItemsSection } from "./sections/items-section";
 import type { BookingData } from "@/app/(app)/bookings/[id]/page";
 
 interface Props {
@@ -43,7 +42,6 @@ export function OrdersTab({ booking, onRefresh }: Props) {
         validStartDate={validStartDate}
         validEndDate={validEndDate}
       />
-      <ItemsSection booking={booking} />
     </div>
   );
 }

@@ -38,6 +38,7 @@ const UNIT_TYPES = [
   { value: "day", label: "Day" },
   { value: "pax", label: "Pax (person)" },
   { value: "round", label: "Round" },
+  { value: "room_night", label: "Room Night" },
 ];
 
 const CATEGORIES = [

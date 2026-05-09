@@ -93,7 +93,9 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       const [, txP, guestP, priceP] = await Promise.all([
         fetchFolio(),
         supabase.from("transaction_codes").select("id, code, name, type").eq("active", true).order("code"),
-        supabase.from("guests").select("id").eq("booking_id", booking.id).eq("is_cancelled", false),
+        // Count ALL guests (incl. cancelled) — cancellations are handled as folio revenue adjustments,
+        // not by shrinking the billing pax basis. Matches items-section.tsx totalPax logic.
+        supabase.from("guests").select("id").eq("booking_id", booking.id),
         booking.tour_type_id && booking.start_date
           ? supabase
               .from("service_item_prices")

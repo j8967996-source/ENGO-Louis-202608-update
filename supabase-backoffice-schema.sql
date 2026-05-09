@@ -65,7 +65,7 @@ CREATE TABLE service_items (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
-  unit_type TEXT NOT NULL CHECK (unit_type IN ('day', 'pax', 'round')),
+  unit_type TEXT NOT NULL CHECK (unit_type IN ('day', 'pax', 'round', 'room_night')),
   transaction_code_id UUID REFERENCES transaction_codes(id),
   color TEXT NOT NULL DEFAULT '#6B7280',  -- for UI display by service type
   active BOOLEAN DEFAULT true,
@@ -98,6 +98,7 @@ CREATE TABLE service_item_prices (
   tier_max INT,                       -- threshold max (inclusive), NULL = unlimited
   unit_price NUMERIC(12,2) NOT NULL,
   currency TEXT NOT NULL DEFAULT 'PHP',
+  label TEXT,                         -- e.g. '基本', '連假加價', '春節加價'; multiple matching rows are SUMmed
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
   CHECK (effective_from <= effective_to),

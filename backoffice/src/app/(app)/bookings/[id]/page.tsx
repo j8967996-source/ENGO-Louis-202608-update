@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Trash2, ChevronDown, ClipboardList, Receipt, FileText, CalendarCheck, Wallet } from "lucide-react";
+import { Trash2, ChevronDown, ClipboardList, Receipt, FileText, CalendarCheck, Wallet, Tag } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
 import { useUserMap } from "@/lib/use-user-map";
@@ -29,6 +29,7 @@ import { useRole } from "@/components/role-provider";
 import { can } from "@/lib/permissions";
 import { BookingHeader } from "@/components/booking/booking-header";
 import { OrdersTab } from "@/components/booking/orders-tab";
+import { QuotationTab } from "@/components/booking/quotation-tab";
 import { FolioTab } from "@/components/booking/folio-tab";
 import { CostTab } from "@/components/booking/cost-tab";
 import { HttSection } from "@/components/booking/htt-section";
@@ -772,6 +773,9 @@ export default function BookingDetailPage() {
             <TabsTrigger value="orders" className="flex items-center gap-1.5">
               <ClipboardList className="h-3.5 w-3.5" />Orders
             </TabsTrigger>
+            <TabsTrigger value="quotation" className="flex items-center gap-1.5">
+              <Tag className="h-3.5 w-3.5" />Quotation
+            </TabsTrigger>
             <TabsTrigger value="folio" className="flex items-center gap-1.5">
               <Receipt className="h-3.5 w-3.5" />Folio
             </TabsTrigger>
@@ -781,6 +785,9 @@ export default function BookingDetailPage() {
           </TabsList>
           <TabsContent value="orders">
             <OrdersTab booking={booking} onRefresh={fetchBooking} />
+          </TabsContent>
+          <TabsContent value="quotation">
+            <QuotationTab booking={booking} />
           </TabsContent>
           <TabsContent value="folio">
             <FolioTab booking={booking} onRefresh={fetchBooking} />

@@ -51,6 +51,7 @@ interface PriceRow {
   tier_max: number | null;
   unit_price: number;
   currency: string;
+  label: string | null;
   service_items: ServiceItem | null;
   tour_types: TourType | null;
 }
@@ -59,6 +60,7 @@ const UNITS = [
   { value: "day", label: "Day" },
   { value: "pax", label: "Pax" },
   { value: "round", label: "Round" },
+  { value: "room_night", label: "Room Night" },
 ];
 
 export default function PricingPage() {
@@ -212,6 +214,7 @@ export default function PricingPage() {
             <TableRow>
               <TableHead>Tour Type</TableHead>
               <TableHead>Service</TableHead>
+              <TableHead>Label</TableHead>
               <TableHead>Effective Period</TableHead>
               <TableHead>Tier Unit</TableHead>
               <TableHead>Min</TableHead>
@@ -223,13 +226,13 @@ export default function PricingPage() {
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center text-muted-foreground">
+                <TableCell colSpan={9} className="text-center text-muted-foreground">
                   Loading...
                 </TableCell>
               </TableRow>
             ) : filtered.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center text-muted-foreground">
+                <TableCell colSpan={9} className="text-center text-muted-foreground">
                   No price tiers found
                 </TableCell>
               </TableRow>
@@ -238,6 +241,7 @@ export default function PricingPage() {
                 <TableRow key={r.id}>
                   <TableCell>{r.tour_types?.code || "-"}</TableCell>
                   <TableCell>{r.service_items?.code || "-"}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{r.label || "-"}</TableCell>
                   <TableCell>
                     {r.effective_from} ~ {r.effective_to}
                   </TableCell>
@@ -437,6 +441,21 @@ export default function PricingPage() {
                     }
                   />
                 </div>
+              </div>
+              <div className="space-y-2">
+                <Label>Label (optional)</Label>
+                <Input
+                  placeholder="e.g. 基本 / 連假加價 / 春節加價"
+                  value={editing.label || ""}
+                  onChange={(e) =>
+                    setEditing((p) =>
+                      p ? { ...p, label: e.target.value || null } : p
+                    )
+                  }
+                />
+                <p className="text-xs text-muted-foreground">
+                  同一 service × tour × pax tier 下, 多筆日期重疊的 row 會被加總 (例: 基本 + 連假加價 = 該日總價)
+                </p>
               </div>
             </div>
           )}
