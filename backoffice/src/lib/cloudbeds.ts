@@ -7,11 +7,15 @@
 //        CLOUDBEDS_BASE_URL    — 預設 https://hotels.cloudbeds.com/api/v1.2
 //
 // Rate fetching:
-//   getRate({ propertyId, roomTypeId, ratePlanId?, checkIn, checkOut })
-//     → 抓 Cloudbeds 牌價, ratePlanId 不傳 = 走預設 plan,
-//       傳 = 走指定通路 (e.g. "El Nido Go" 對應 ratePlanID=208309).
+//   getRate({ propertyId, roomTypeId, ratePlanName?, checkIn, checkOut })
+//     → 抓 Cloudbeds 牌價, ratePlanName 不傳 = 走預設 plan,
+//       傳 = 走指定通路 (e.g. "El Nido Go", 用 ratePlanNamePublic 比對, 不分大小寫).
+//       為什麼用 name 不用 ratePlanID:
+//         同一通路 (e.g. "El Nido Go") 在 Cloudbeds 後台可能拆成多個 ratePlanID
+//         (Deluxe 一個 ID, Suite 另一個 ID, public name 都是 "El Nido Go"),
+//         用 name filter 自動匹配, 不用每個房型各設.
 //     使用 /getRatePlans?detailedRates=true (已實測通的端點).
-//     含 DB cache (1 小時 TTL), key 包含 ratePlanId 避免不同通路互相覆蓋.
+//     含 DB cache (1 小時 TTL), key 包含 ratePlanName 避免不同通路互相覆蓋.
 // ============================================================
 
 import { createServiceClient } from "@/lib/supabase/server";
@@ -170,21 +174,21 @@ interface CloudbedsRatePlansResponse {
 }
 
 /**
- * 抓某 property + 某房型 + (可選 rate plan) 在某段日期的「整間房 / 每晚」平均牌價.
- * 先查 DB cache (TTL 1 小時, key 含 ratePlanId), miss 才打 Cloudbeds.
+ * 抓某 property + 某房型 + (可選 rate plan name) 在某段日期的「整間房 / 每晚」平均牌價.
+ * 先查 DB cache (TTL 1 小時, key 含 ratePlanName), miss 才打 Cloudbeds.
  */
 export async function getRate(args: {
   propertyId: string;
   roomTypeId: string;
-  /** 不傳 = 走預設 plan; 傳 = 走指定 rate plan (e.g. El Nido Go = "208309") */
-  ratePlanId?: string;
+  /** 不傳 = 走預設 plan; 傳 = 走指定 ratePlanNamePublic (e.g. "El Nido Go") */
+  ratePlanName?: string;
   checkIn: string;                              // 'YYYY-MM-DD'
   checkOut: string;                             // 'YYYY-MM-DD'
 }): Promise<RateResult> {
-  const { propertyId, roomTypeId, ratePlanId, checkIn, checkOut } = args;
+  const { propertyId, roomTypeId, ratePlanName, checkIn, checkOut } = args;
   const supabase = await createServiceClient();
 
-  // 1. cache lookup (NULL ratePlanId 用 .is(null), 否則 .eq)
+  // 1. cache lookup (NULL ratePlanName 用 .is(null), 否則 .eq)
   let cacheQuery = supabase
     .from("cloudbeds_rate_cache")
     .select("rate_per_night, ccy, cached_at")
@@ -192,9 +196,9 @@ export async function getRate(args: {
     .eq("cloudbeds_room_type_id", roomTypeId)
     .eq("check_in_date", checkIn)
     .eq("check_out_date", checkOut);
-  cacheQuery = ratePlanId
-    ? cacheQuery.eq("cloudbeds_rate_plan_id", ratePlanId)
-    : cacheQuery.is("cloudbeds_rate_plan_id", null);
+  cacheQuery = ratePlanName
+    ? cacheQuery.eq("cloudbeds_rate_plan_name", ratePlanName)
+    : cacheQuery.is("cloudbeds_rate_plan_name", null);
   const { data: cached, error: cacheErr } = await cacheQuery.maybeSingle();
   if (cacheErr) throw new Error(`rate cache read: ${cacheErr.message}`);
 
@@ -212,14 +216,14 @@ export async function getRate(args: {
 
   // 2. Cloudbeds /getRatePlans?detailedRates=true (已實測過的正確端點)
   // 這個 call 會回該 property 整段日期的所有 rate plan × room type 矩陣,
-  // 然後在 parseRate() 裡只挑我們要的 (roomTypeId + ratePlanId).
+  // 然後在 parseRate() 裡只挑我們要的 (roomTypeId + ratePlanName).
   const raw = await cbFetch<CloudbedsRatePlansResponse>("/getRatePlans", {
     propertyID: propertyId,
     startDate: checkIn,
     endDate: checkOut,
     detailedRates: "true",
   });
-  const { rate, ccy } = parseRate(raw, roomTypeId, ratePlanId);
+  const { rate, ccy } = parseRate(raw, roomTypeId, ratePlanName);
 
   // 3. write back cache
   const cachedAt = new Date().toISOString();
@@ -227,7 +231,7 @@ export async function getRate(args: {
     {
       cloudbeds_property_id: propertyId,
       cloudbeds_room_type_id: roomTypeId,
-      cloudbeds_rate_plan_id: ratePlanId ?? null,
+      cloudbeds_rate_plan_name: ratePlanName ?? null,
       check_in_date: checkIn,
       check_out_date: checkOut,
       rate_per_night: rate,
@@ -237,7 +241,7 @@ export async function getRate(args: {
     },
     {
       onConflict:
-        "cloudbeds_property_id,cloudbeds_room_type_id,cloudbeds_rate_plan_id,check_in_date,check_out_date",
+        "cloudbeds_property_id,cloudbeds_room_type_id,cloudbeds_rate_plan_name,check_in_date,check_out_date",
     },
   );
 
@@ -245,31 +249,36 @@ export async function getRate(args: {
 }
 
 /**
- * 從 /getRatePlans 回傳挑出 (roomTypeId, ratePlanId) 那筆, 算平均每晚 rate.
+ * 從 /getRatePlans 回傳挑出 (roomTypeId, ratePlanName) 那筆, 算平均每晚 rate.
+ * ratePlanName 比對 ratePlanNamePublic, 不分大小寫.
  *
  * Schema (實測得到):
  *   data: Array<{
- *     ratePlanID?: number      // 沒有 = 預設 plan
+ *     ratePlanID?: number              // 沒有 = 預設 plan
+ *     ratePlanNamePublic?: string      // e.g. "El Nido Go"
  *     roomTypeID: number,
- *     roomRate: number,        // 整間房 / 每晚
+ *     roomRate: number,                // 整間房 / 每晚
  *     roomRateDetailed: [{ date, rate }, ...]   // detailedRates=true 才有
  *   }>
  */
 function parseRate(
   raw: CloudbedsRatePlansResponse,
   roomTypeId: string,
-  ratePlanId?: string,
+  ratePlanName?: string,
 ): { rate: number; ccy: string } {
   const arr = Array.isArray(raw.data) ? raw.data : [];
+  const target = ratePlanName?.trim().toLowerCase();
   const matches = arr.filter((d) => {
     if (String(d.roomTypeID) !== String(roomTypeId)) return false;
-    if (ratePlanId) return String(d.ratePlanID ?? "") === String(ratePlanId);
+    if (target) {
+      return String(d.ratePlanNamePublic ?? "").trim().toLowerCase() === target;
+    }
     return d.ratePlanID == null; // 不指定 ratePlan = 預設 plan (沒 ratePlanID 那筆)
   });
 
   if (matches.length === 0) {
     throw new Error(
-      `Cloudbeds 沒匹配 roomType=${roomTypeId} ratePlan=${ratePlanId ?? "(default)"}`,
+      `Cloudbeds 沒匹配 roomType=${roomTypeId} ratePlan=${ratePlanName ?? "(default)"}`,
     );
   }
 
@@ -286,7 +295,7 @@ function parseRate(
   const valid = dailies.filter((n) => Number.isFinite(n) && n > 0);
   if (valid.length === 0) {
     throw new Error(
-      `Cloudbeds 回傳 rate 無效 roomType=${roomTypeId} ratePlan=${ratePlanId ?? "(default)"}`,
+      `Cloudbeds 回傳 rate 無效 roomType=${roomTypeId} ratePlan=${ratePlanName ?? "(default)"}`,
     );
   }
   const avg = valid.reduce((s, n) => s + n, 0) / valid.length;

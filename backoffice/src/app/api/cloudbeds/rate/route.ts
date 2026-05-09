@@ -1,8 +1,10 @@
 // GET /api/cloudbeds/rate?room_type_id=<uuid>&check_in=YYYY-MM-DD&check_out=YYYY-MM-DD
 //
 // 流程:
-//   1. 從 hotel_room_types 拿 cloudbeds_room_type_id + cloudbeds_rate_plan_id + property + fallback_price + contract_discount
-//   2. 若 cloudbeds_property_id / room_type_id 都有 → 打 Cloudbeds /getRatePlans (含 cache, 帶 ratePlanId 區分通路)
+//   1. 從 hotel_room_types 拿 cloudbeds_room_type_id + property (含 cloudbeds_property_id +
+//      cloudbeds_rate_plan_name + contract_discount) + fallback_price
+//   2. 若 cloudbeds_property_id / room_type_id 都有 → 打 Cloudbeds /getRatePlans
+//      (含 cache, 帶 ratePlanName 區分通路 — name 屬於飯店層級, 不是房型層級)
 //      否則 → 用 fallback_price
 //   3. 套合約折扣 (contract_discount) 算成本
 //   4. 回傳 rate_per_night, our_cost (= rate × discount), source
@@ -16,12 +18,12 @@ import { getRate, isConfigured } from "@/lib/cloudbeds";
 
 interface RoomLookup {
   cloudbeds_room_type_id: string | null;
-  cloudbeds_rate_plan_id: string | null;
   fallback_price: number;
   ccy: string;
   pax_per_room: number;
   hotel_properties: {
     cloudbeds_property_id: string | null;
+    cloudbeds_rate_plan_name: string | null;
     contract_discount: number;
     name: string;
   } | null;
@@ -44,7 +46,7 @@ export async function GET(req: NextRequest) {
   const { data, error } = await supabase
     .from("hotel_room_types")
     .select(
-      "cloudbeds_room_type_id, cloudbeds_rate_plan_id, fallback_price, ccy, pax_per_room, hotel_properties!inner(cloudbeds_property_id, contract_discount, name)",
+      "cloudbeds_room_type_id, fallback_price, ccy, pax_per_room, hotel_properties!inner(cloudbeds_property_id, cloudbeds_rate_plan_name, contract_discount, name)",
     )
     .eq("id", roomTypeId)
     .maybeSingle<RoomLookup>();
@@ -72,7 +74,7 @@ export async function GET(req: NextRequest) {
       const r = await getRate({
         propertyId: property!.cloudbeds_property_id!,
         roomTypeId: data.cloudbeds_room_type_id!,
-        ratePlanId: data.cloudbeds_rate_plan_id || undefined,
+        ratePlanName: property?.cloudbeds_rate_plan_name || undefined,
         checkIn,
         checkOut,
       });

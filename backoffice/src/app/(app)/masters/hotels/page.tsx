@@ -23,6 +23,7 @@ interface HotelProperty {
   code: string;
   name: string;
   cloudbeds_property_id: string | null;
+  cloudbeds_rate_plan_name: string | null;
   contract_discount: number;
   is_active: boolean;
   display_order: number;
@@ -35,7 +36,6 @@ interface HotelRoomType {
   code: string;
   name: string;
   cloudbeds_room_type_id: string | null;
-  cloudbeds_rate_plan_id: string | null;
   ccy: "PHP" | "TWD";
   fallback_price: number;
   pax_per_room: number;
@@ -419,7 +419,6 @@ function HotelEditDialog({
         code: "",
         name: "",
         cloudbeds_room_type_id: null,
-        cloudbeds_rate_plan_id: null,
         ccy: "PHP",
         fallback_price: 0,
         pax_per_room: 2,
@@ -450,6 +449,7 @@ function HotelEditDialog({
         .update({
           name: form.name,
           cloudbeds_property_id: form.cloudbeds_property_id || null,
+          cloudbeds_rate_plan_name: form.cloudbeds_rate_plan_name || null,
           contract_discount: Number(form.contract_discount),
           is_active: form.is_active,
           notes: form.notes || null,
@@ -465,7 +465,6 @@ function HotelEditDialog({
           code: r.code,
           name: r.name,
           cloudbeds_room_type_id: r.cloudbeds_room_type_id || null,
-          cloudbeds_rate_plan_id: r.cloudbeds_rate_plan_id || null,
           ccy: r.ccy,
           fallback_price: Number(r.fallback_price),
           pax_per_room: Number(r.pax_per_room),
@@ -485,7 +484,6 @@ function HotelEditDialog({
             code: r.code,
             name: r.name,
             cloudbeds_room_type_id: r.cloudbeds_room_type_id || null,
-            cloudbeds_rate_plan_id: r.cloudbeds_rate_plan_id || null,
             ccy: r.ccy,
             fallback_price: Number(r.fallback_price),
             pax_per_room: Number(r.pax_per_room),
@@ -507,7 +505,7 @@ function HotelEditDialog({
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>編輯飯店：{form.name}</DialogTitle>
         </DialogHeader>
@@ -541,31 +539,61 @@ function HotelEditDialog({
                   <RefreshCw className="h-3 w-3 animate-spin" /> 載入 Cloudbeds 飯店…
                 </div>
               ) : (
-                <>
-                  <Select
-                    value={form.cloudbeds_property_id || "__none__"}
-                    onValueChange={v => setForm({ ...form, cloudbeds_property_id: v === "__none__" ? null : v })}
-                  >
-                    <SelectTrigger className="h-8 text-xs">
-                      <SelectValue placeholder="選擇..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none__" className="text-xs italic text-muted-foreground">
-                        （未對應）
+                <Select
+                  value={form.cloudbeds_property_id || "__none__"}
+                  onValueChange={v => setForm({ ...form, cloudbeds_property_id: v === "__none__" ? null : v })}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue placeholder="選擇..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__" className="text-xs italic text-muted-foreground">
+                      （未對應）
+                    </SelectItem>
+                    {cbHotels.map(h => (
+                      <SelectItem key={h.propertyID} value={h.propertyID} className="text-xs">
+                        {h.propertyName}
                       </SelectItem>
-                      {cbHotels.map(h => (
-                        <SelectItem key={h.propertyID} value={h.propertyID} className="text-xs">
-                          {h.propertyName} ({h.propertyID})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {loadingCbRT && (
-                    <p className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
-                      <RefreshCw className="h-3 w-3 animate-spin" /> 載入房型清單…
-                    </p>
-                  )}
-                </>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs" title="不設 = 用 Cloudbeds 的預設 plan; 設了 = 走指定通路 (e.g. El Nido Go)">
+                Rate Plan（通路）
+              </Label>
+              {!cbConfigured || !form.cloudbeds_property_id ? (
+                <Input
+                  placeholder="先設 Cloudbeds property"
+                  value={form.cloudbeds_rate_plan_name || ""}
+                  onChange={e => setForm({ ...form, cloudbeds_rate_plan_name: e.target.value })}
+                  className="h-8"
+                />
+              ) : loadingCbRP ? (
+                <div className="flex h-8 items-center gap-1 text-xs text-muted-foreground">
+                  <RefreshCw className="h-3 w-3 animate-spin" /> 載入 rate plan…
+                </div>
+              ) : (
+                <Select
+                  value={form.cloudbeds_rate_plan_name || "__default__"}
+                  onValueChange={v => setForm({ ...form, cloudbeds_rate_plan_name: v === "__default__" ? null : v })}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__default__" className="text-xs italic text-muted-foreground">
+                      （預設 plan）
+                    </SelectItem>
+                    {/* 同名 rate plan 在後台可能拆成多個 ID, 用名字去重 */}
+                    {Array.from(new Set((cbRatePlans || []).map(rp => rp.ratePlanNamePublic))).map(name => (
+                      <SelectItem key={name} value={name} className="text-xs">
+                        {name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               )}
             </div>
             <div className="space-y-1">
@@ -609,13 +637,12 @@ function HotelEditDialog({
                 <table className="w-full text-xs">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-2 py-1.5 text-left font-medium">Code</th>
+                      <th className="px-2 py-1.5 text-left font-medium w-32">Code</th>
                       <th className="px-2 py-1.5 text-left font-medium">房型名</th>
-                      <th className="px-2 py-1.5 text-left font-medium w-44">Cloudbeds Room Type</th>
-                      <th className="px-2 py-1.5 text-left font-medium w-44" title="不設定 = 抓 property 預設 plan, 選了之後抓該通路 (e.g. El Nido Go)">Rate Plan</th>
-                      <th className="px-2 py-1.5 text-right font-medium w-24">Fallback (整房)</th>
-                      <th className="px-2 py-1.5 text-center font-medium w-12">人/房</th>
-                      <th className="px-2 py-1.5 w-8"></th>
+                      <th className="px-2 py-1.5 text-left font-medium w-56">Cloudbeds Room Type</th>
+                      <th className="px-2 py-1.5 text-right font-medium w-32">Fallback (整房)</th>
+                      <th className="px-2 py-1.5 text-center font-medium w-16">人/房</th>
+                      <th className="px-2 py-1.5 w-10"></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -661,40 +688,7 @@ function HotelEditDialog({
                                 </SelectItem>
                                 {(cbRoomTypes || []).map(rt => (
                                   <SelectItem key={rt.roomTypeID} value={rt.roomTypeID} className="text-xs">
-                                    {rt.roomTypeName} ({rt.roomTypeID})
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          )}
-                        </td>
-                        <td className="px-2 py-1">
-                          {!cbConfigured || !form.cloudbeds_property_id ? (
-                            <Input
-                              value={r.cloudbeds_rate_plan_id || ""}
-                              onChange={e => updateRoom(i, { cloudbeds_rate_plan_id: e.target.value })}
-                              className="h-7 text-xs"
-                              placeholder="先設 property"
-                            />
-                          ) : loadingCbRP ? (
-                            <div className="flex h-7 items-center gap-1 text-[10px] text-muted-foreground">
-                              <RefreshCw className="h-3 w-3 animate-spin" /> 載入…
-                            </div>
-                          ) : (
-                            <Select
-                              value={r.cloudbeds_rate_plan_id || "__default__"}
-                              onValueChange={v => updateRoom(i, { cloudbeds_rate_plan_id: v === "__default__" ? null : v })}
-                            >
-                              <SelectTrigger className="h-7 text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="__default__" className="text-xs italic text-muted-foreground">
-                                  （預設 plan）
-                                </SelectItem>
-                                {(cbRatePlans || []).map(rp => (
-                                  <SelectItem key={rp.ratePlanID} value={rp.ratePlanID} className="text-xs">
-                                    {rp.ratePlanNamePublic} ({rp.ratePlanID})
+                                    {rt.roomTypeName}
                                   </SelectItem>
                                 ))}
                               </SelectContent>
