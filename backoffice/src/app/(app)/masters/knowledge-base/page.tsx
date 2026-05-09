@@ -70,8 +70,10 @@ export default function KnowledgeBasePage() {
   const [aiConfigId, setAiConfigId] = useState<string | null>(null);
   const [humanKwDraft, setHumanKwDraft] = useState("");
   const [aiResumeKwDraft, setAiResumeKwDraft] = useState("");
+  const [skipKwDraft, setSkipKwDraft] = useState("");
   const [humanKwOriginal, setHumanKwOriginal] = useState("");
   const [aiResumeKwOriginal, setAiResumeKwOriginal] = useState("");
+  const [skipKwOriginal, setSkipKwOriginal] = useState("");
   const [savingKeywords, setSavingKeywords] = useState(false);
   const [notifyGroupId, setNotifyGroupId] = useState<string | null>(null);
 
@@ -91,7 +93,7 @@ export default function KnowledgeBasePage() {
     const [settingsRes, articlesRes, aiConfigRes] = await Promise.all([
       supabase.from("kb_settings").select("*").limit(1).single(),
       supabase.from("kb_articles").select("*").order("sort_order", { ascending: true }),
-      supabase.from("ai_config").select("id, human_keywords, ai_resume_keywords, notify_group_id").limit(1).single(),
+      supabase.from("ai_config").select("id, human_keywords, ai_resume_keywords, skip_exact_keywords, notify_group_id").limit(1).single(),
     ]);
     if (settingsRes.data) {
       setSettings(settingsRes.data as KBSettings);
@@ -102,10 +104,13 @@ export default function KnowledgeBasePage() {
       setNotifyGroupId(aiConfigRes.data.notify_group_id || null);
       const hk = (aiConfigRes.data.human_keywords || []).join(", ");
       const ak = (aiConfigRes.data.ai_resume_keywords || []).join(", ");
+      const sk = (aiConfigRes.data.skip_exact_keywords || []).join(", ");
       setHumanKwDraft(hk);
       setHumanKwOriginal(hk);
       setAiResumeKwDraft(ak);
       setAiResumeKwOriginal(ak);
+      setSkipKwDraft(sk);
+      setSkipKwOriginal(sk);
     }
     setArticles((articlesRes.data as KBArticle[]) || []);
     setLoading(false);
@@ -134,18 +139,20 @@ export default function KnowledgeBasePage() {
   }
 
   const promptChanged = settings ? promptDraft !== settings.system_prompt : false;
-  const keywordsChanged = humanKwDraft !== humanKwOriginal || aiResumeKwDraft !== aiResumeKwOriginal;
+  const keywordsChanged = humanKwDraft !== humanKwOriginal || aiResumeKwDraft !== aiResumeKwOriginal || skipKwDraft !== skipKwOriginal;
 
   async function handleSaveKeywords() {
     if (!aiConfigId) return;
     setSavingKeywords(true);
     const humanKeywords = humanKwDraft.split(",").map((k) => k.trim()).filter(Boolean);
     const aiResumeKeywords = aiResumeKwDraft.split(",").map((k) => k.trim()).filter(Boolean);
+    const skipExactKeywords = skipKwDraft.split(",").map((k) => k.trim()).filter(Boolean);
     const { error } = await supabase
       .from("ai_config")
       .update({
         human_keywords: humanKeywords,
         ai_resume_keywords: aiResumeKeywords,
+        skip_exact_keywords: skipExactKeywords,
         updated_at: new Date().toISOString(),
       })
       .eq("id", aiConfigId);
@@ -155,10 +162,13 @@ export default function KnowledgeBasePage() {
       toast.success("Keywords saved");
       const hk = humanKeywords.join(", ");
       const ak = aiResumeKeywords.join(", ");
+      const sk = skipExactKeywords.join(", ");
       setHumanKwOriginal(hk);
       setAiResumeKwOriginal(ak);
+      setSkipKwOriginal(sk);
       setHumanKwDraft(hk);
       setAiResumeKwDraft(ak);
+      setSkipKwDraft(sk);
     }
     setSavingKeywords(false);
   }
@@ -306,12 +316,6 @@ export default function KnowledgeBasePage() {
 ## 可用行程類型
 （從 Tour Types 主檔自動讀取，例如 OCEAN: Ocean Tour）
 
-## 系統自動附加：建立訂單工具使用指引
-當預訂資訊蒐集完整（行程類型、日期、人數、代表人姓名），AI 會使用工具自動建立草稿訂單。
-・tour_type_code 必須是「可用行程類型」中的代碼
-・如果客人一次提供了多項資訊，不需要一個一個問，直接建立即可
-・建立成功後，告訴客人已收到需求，團隊會儘快確認報價
-
 【客服人員備註】
 （Chat Management 中針對該客人的備註會自動帶入）
 `.trim()}</pre>
@@ -354,6 +358,16 @@ export default function KnowledgeBasePage() {
               className="min-h-[60px] font-mono text-sm"
               placeholder="小編下班, 小編告退, 交給AI"
             />
+          </div>
+          <div className="space-y-2">
+            <Label>忽略訊息關鍵字 <span className="text-xs font-normal text-[#9ca3af]">（訊息「完全等於」任一關鍵字時，AI 不回覆、不打 LLM；訊息仍會留在對話紀錄）</span></Label>
+            <Textarea
+              value={skipKwDraft}
+              onChange={(e) => setSkipKwDraft(e.target.value)}
+              className="min-h-[60px] font-mono text-sm"
+              placeholder="海龜團行程表, 房間佈置, ENGOTOUR, proposal"
+            />
+            <p className="text-[11px] text-[#9ca3af]">比對方式為精確等值（去除前後空白後 ===），不是 substring。「房間佈置」會被忽略；「請問有佈置嗎」「房間佈置可以嗎」仍會正常回覆。</p>
           </div>
         </div>
         {keywordsChanged && (

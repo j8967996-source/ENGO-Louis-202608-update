@@ -52,6 +52,7 @@ async function getLineConfig() {
 // 預設值（DB 還沒跑 migration 時的 fallback）
 const DEFAULT_HUMAN_KEYWORDS = ["真人客服", "轉接客服", "轉客服", "找客服", "我要客服", "人工客服", "找真人", "轉真人", "我要真人", "人呢", "有人嗎", "有人在嗎", "我要預約", "我要報價"];
 const DEFAULT_AI_RESUME_KEYWORDS = ["小編下班", "小編告退", "交給AI", "交給ai", "/ai"];
+const DEFAULT_SKIP_EXACT_KEYWORDS = [];
 
 let cachedKeywords = null;
 let keywordsTime = 0;
@@ -65,13 +66,14 @@ async function getKeywords() {
 
   const { data } = await supabase
     .from("ai_config")
-    .select("human_keywords, ai_resume_keywords, notify_group_id")
+    .select("human_keywords, ai_resume_keywords, skip_exact_keywords, notify_group_id")
     .limit(1)
     .single();
 
   cachedKeywords = {
     humanKeywords: (data?.human_keywords && data.human_keywords.length > 0) ? data.human_keywords : DEFAULT_HUMAN_KEYWORDS,
     aiResumeKeywords: (data?.ai_resume_keywords && data.ai_resume_keywords.length > 0) ? data.ai_resume_keywords : DEFAULT_AI_RESUME_KEYWORDS,
+    skipExactKeywords: (data?.skip_exact_keywords && data.skip_exact_keywords.length > 0) ? data.skip_exact_keywords : DEFAULT_SKIP_EXACT_KEYWORDS,
     notifyGroupId: data?.notify_group_id || null,
   };
   keywordsTime = now;
@@ -101,6 +103,33 @@ async function notifyStaffGroup(client, groupId, customerName, triggerMessage) {
   } catch (err) {
     console.error("[Notify] Failed to send group notification:", err.message);
   }
+}
+
+/**
+ * 漏訊息/異常事件推播到客服群組（重用 notify_group_id）
+ * 結構：title 一行、details 多行，便於從手機快速判讀「Vercel 還是 LLM」
+ */
+async function notifyFailure(client, groupId, title, details) {
+  if (!groupId) {
+    console.error("[NotifyFailure] notify_group_id 未設定，跳過推播：", title);
+    return;
+  }
+  const text = [title, ...details].join("\n");
+  try {
+    await client.pushMessage({
+      to: groupId,
+      messages: [{ type: "text", text }],
+    });
+  } catch (err) {
+    console.error("[NotifyFailure] push 失敗：", err.message);
+  }
+}
+
+function fmtAttempts(attempts) {
+  if (!attempts || attempts.length === 0) return "（無模型嘗試紀錄）";
+  return attempts
+    .map((a) => `${a.ok ? "✅" : "❌"} ${a.model} ${a.latencyMs}ms${a.error ? ` (${a.error.slice(0, 80)})` : ""}`)
+    .join("\n");
 }
 
 /**
@@ -161,15 +190,23 @@ async function handleEvent(event, client) {
     return null;
   }
 
+  const handlerT0 = Date.now();
   const userMessage = event.message.text.trim();
   const userId = event.source.userId;
 
   console.log(`[${userId}] 收到: ${userMessage}`);
 
-  const [{ status, tokensUsed }, { humanKeywords, aiResumeKeywords }] = await Promise.all([
+  const [{ status, tokensUsed }, { humanKeywords, aiResumeKeywords, skipExactKeywords, notifyGroupId }] = await Promise.all([
     getUserStatus(userId),
     getKeywords(),
   ]);
+
+  // 訊息「完全等於」忽略關鍵字 → 不回覆、不打 LLM（仍存進對話紀錄供後台查看）
+  if (skipExactKeywords.includes(userMessage)) {
+    console.log(`[${userId}] skip exact keyword matched: "${userMessage}"`);
+    await saveMessage(userId, "user", userMessage);
+    return null;
+  }
 
   // 確保 user_status row 存在 + 更新 LINE 顯示名稱
   const displayName = await getDisplayName(client, userId);
@@ -250,25 +287,87 @@ async function handleEvent(event, client) {
   }
 
   // AI 回覆
+  const aiCallT0 = Date.now();
   try {
-    const { reply, skip } = await getAIReply(userId, userMessage);
-    // AI 回傳 __SKIP__ 時，完全不傳訊息給客人
-    if (skip) return;
-    return client.replyMessage({
-      replyToken: event.replyToken,
-      messages: [{ type: "text", text: reply }],
-    });
+    const { reply, skip, aiLatencyMs, modelUsed, attempts } = await getAIReply(userId, userMessage);
+    const totalMs = Date.now() - handlerT0;
+
+    if (skip) {
+      console.log(`[OK-SKIP] user=${userId} total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed}`);
+      return;
+    }
+
+    // 嘗試 reply；若 replyToken 過期或失敗，改用 push 兜底
+    try {
+      await client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: "text", text: reply }],
+      });
+      console.log(`[OK] user=${userId} total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed} attempts=${attempts?.length || 1}`);
+    } catch (replyErr) {
+      console.error(`[ReplyFail] ${replyErr.message} — fallback to push`);
+      const displayName = await getDisplayName(client, userId);
+      try {
+        await client.pushMessage({
+          to: userId,
+          messages: [{ type: "text", text: reply }],
+        });
+        await notifyFailure(client, notifyGroupId, "⚠️ replyToken 失效，已改用 push 補送", [
+          `客人：${displayName} (${userId.slice(0, 8)}…)`,
+          `訊息：「${userMessage.slice(0, 60)}」`,
+          `total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed}`,
+          `replyError: ${replyErr.message.slice(0, 120)}`,
+        ]);
+      } catch (pushErr) {
+        await notifyFailure(client, notifyGroupId, "🚨 漏訊息！reply 與 push 都失敗", [
+          `客人：${displayName} (${userId.slice(0, 8)}…)`,
+          `訊息：「${userMessage.slice(0, 60)}」`,
+          `total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed}`,
+          `replyError: ${replyErr.message.slice(0, 80)}`,
+          `pushError: ${pushErr.message.slice(0, 80)}`,
+        ]);
+      }
+    }
+    return;
   } catch (err) {
-    console.error("AI 回覆失敗:", err);
-    return client.replyMessage({
-      replyToken: event.replyToken,
-      messages: [
-        {
-          type: "text",
-          text: "抱歉，系統暫時忙碌中 😅 請稍後再試，或輸入「真人客服」由專人為您服務！",
-        },
-      ],
-    });
+    const aiMs = Date.now() - aiCallT0;
+    const totalMs = Date.now() - handlerT0;
+    const attempts = err.attempts || [];
+    console.error(`[AI Fail] user=${userId} total=${totalMs}ms ai=${aiMs}ms err=${err.message}`);
+
+    // 推播失敗事件給客服群組（含時間明細，協助判斷 Vercel vs LLM）
+    const displayName = await getDisplayName(client, userId).catch(() => "未知客人");
+    await notifyFailure(client, notifyGroupId, "🚨 AI 漏訊息（全部模型失敗）", [
+      `客人：${displayName} (${userId.slice(0, 8)}…)`,
+      `訊息：「${userMessage.slice(0, 80)}」`,
+      `total=${totalMs}ms（webhook 進入到失敗）`,
+      `ai_call=${aiMs}ms（含所有 model 嘗試）`,
+      `last_error: ${err.message.slice(0, 120)}`,
+      `attempts:`,
+      fmtAttempts(attempts),
+      `→ 客人會看到「系統暫時忙碌中」的兜底訊息`,
+    ]);
+
+    try {
+      return await client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [
+          {
+            type: "text",
+            text: "抱歉，系統暫時忙碌中 😅 請稍後再試，或輸入「真人客服」由專人為您服務！",
+          },
+        ],
+      });
+    } catch (replyErr) {
+      // 兜底訊息也送不出去 → 通知群組，避免完全靜默
+      console.error(`[FallbackReplyFail] ${replyErr.message}`);
+      await notifyFailure(client, notifyGroupId, "🚨 兜底訊息也送不出去（replyToken 已死）", [
+        `客人：${displayName} (${userId.slice(0, 8)}…)`,
+        `訊息：「${userMessage.slice(0, 60)}」`,
+        `replyError: ${replyErr.message.slice(0, 120)}`,
+        `→ 客人完全沒收到任何回覆`,
+      ]);
+    }
   }
 }
 
@@ -320,8 +419,23 @@ async function handler(req, res) {
 
   try {
     const events = parsed.events || [];
-    await Promise.all(events.map((event) => handleEvent(event, client)));
-    return res.status(200).json({ success: true });
+    const results = await Promise.allSettled(events.map((event) => handleEvent(event, client)));
+
+    // 一個 event 失敗不再讓整批回 500（避免 LINE 重送造成連鎖失效）
+    const rejected = results.filter((r) => r.status === "rejected");
+    if (rejected.length > 0) {
+      const { notifyGroupId } = await getKeywords();
+      for (const r of rejected) {
+        console.error("[Webhook] handleEvent rejected:", r.reason?.message || r.reason);
+      }
+      await notifyFailure(client, notifyGroupId, "🚨 Webhook 內有 event 處理失敗", [
+        `${rejected.length}/${events.length} 失敗`,
+        ...rejected.slice(0, 3).map((r, i) => `[${i + 1}] ${(r.reason?.message || String(r.reason)).slice(0, 120)}`),
+        `→ 整批仍回 200，避免 LINE 重送`,
+      ]);
+    }
+
+    return res.status(200).json({ success: true, total: events.length, failed: rejected.length });
   } catch (err) {
     console.error("Webhook error:", err);
     return res.status(500).json({ error: "Internal server error" });
