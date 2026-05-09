@@ -1,0 +1,529 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import { createClient } from "@/lib/supabase/client";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
+} from "@/components/ui/dialog";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
+import { CheckCircle2, XCircle, RefreshCw, Plus, Trash2 } from "lucide-react";
+
+interface HotelProperty {
+  id: string;
+  code: string;
+  name: string;
+  cloudbeds_property_id: string | null;
+  contract_discount: number;
+  is_active: boolean;
+  display_order: number;
+  notes: string | null;
+}
+
+interface HotelRoomType {
+  id: string;
+  property_id: string;
+  code: string;
+  name: string;
+  cloudbeds_room_type_id: string | null;
+  ccy: "PHP" | "TWD";
+  fallback_price: number;
+  pax_per_room: number;
+  legacy_item_id: string | null;
+  is_active: boolean;
+  display_order: number;
+}
+
+interface CloudbedsHotel {
+  propertyID: string;
+  propertyName: string;
+}
+
+interface CloudbedsRoomType {
+  roomTypeID: string;
+  roomTypeName: string;
+  maxGuests?: number;
+}
+
+export default function HotelsPage() {
+  const supabase = createClient();
+  const [hotels, setHotels] = useState<HotelProperty[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<HotelProperty | null>(null);
+  const [cbConfigured, setCbConfigured] = useState<boolean | null>(null);
+
+  const fetchHotels = useCallback(async () => {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from("hotel_properties")
+      .select("*")
+      .order("display_order", { ascending: true });
+    if (error) {
+      toast.error(`Load failed: ${error.message}`);
+    } else {
+      setHotels((data as HotelProperty[]) || []);
+    }
+    setLoading(false);
+  }, [supabase]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    fetchHotels();
+    // 確認 Cloudbeds API key 有沒有設
+    fetch("/api/cloudbeds?action=getConfig")
+      .then(r => r.json())
+      .then(d => setCbConfigured(d.configured))
+      .catch(() => setCbConfigured(false));
+  }, [fetchHotels]);
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-3 p-4">
+      <div className="flex items-baseline justify-between">
+        <div>
+          <h1 className="text-lg font-semibold">Hotels（住宿主檔）</h1>
+          <p className="text-xs text-muted-foreground">
+            設定每家飯店對應的 Cloudbeds property + 房型，客製報價會用即時牌價算成本。
+          </p>
+        </div>
+        {cbConfigured === false && (
+          <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">
+            ⚠️ CLOUDBEDS_API_KEY 未設定，全部用 fallback price
+          </Badge>
+        )}
+      </div>
+
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="w-24">Code</TableHead>
+            <TableHead>名稱</TableHead>
+            <TableHead className="w-40">Cloudbeds Property</TableHead>
+            <TableHead className="w-20 text-right">折扣</TableHead>
+            <TableHead className="w-20 text-center">啟用</TableHead>
+            <TableHead className="w-20"></TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {loading && (
+            <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">載入中…</TableCell></TableRow>
+          )}
+          {!loading && hotels.length === 0 && (
+            <TableRow><TableCell colSpan={6} className="py-6 text-center text-sm text-muted-foreground">沒有飯店資料，先跑 migration。</TableCell></TableRow>
+          )}
+          {hotels.map(h => (
+            <TableRow key={h.id} className="cursor-pointer hover:bg-muted/30" onClick={() => setEditing(h)}>
+              <TableCell className="font-mono text-xs">{h.code}</TableCell>
+              <TableCell className="font-medium">{h.name}</TableCell>
+              <TableCell>
+                {h.cloudbeds_property_id ? (
+                  <span className="inline-flex items-center gap-1 text-xs">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                    {h.cloudbeds_property_id}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                    <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                    未對應
+                  </span>
+                )}
+              </TableCell>
+              <TableCell className="text-right tabular-nums text-xs">
+                {(h.contract_discount * 100).toFixed(0)}%
+              </TableCell>
+              <TableCell className="text-center">
+                {h.is_active ? "✓" : "—"}
+              </TableCell>
+              <TableCell>
+                <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); setEditing(h); }}>編輯</Button>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+
+      {editing && (
+        <HotelEditDialog
+          hotel={editing}
+          cbConfigured={cbConfigured ?? false}
+          onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); fetchHotels(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+// 編輯 dialog：飯店設定 + 房型 inline 編輯
+// ============================================================
+function HotelEditDialog({
+  hotel,
+  cbConfigured,
+  onClose,
+  onSaved,
+}: {
+  hotel: HotelProperty;
+  cbConfigured: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const supabase = createClient();
+  const [form, setForm] = useState<HotelProperty>(hotel);
+  const [rooms, setRooms] = useState<HotelRoomType[]>([]);
+  const [cbHotels, setCbHotels] = useState<CloudbedsHotel[] | null>(null);
+  const [cbRoomTypes, setCbRoomTypes] = useState<CloudbedsRoomType[] | null>(null);
+  const [loadingRooms, setLoadingRooms] = useState(true);
+  const [loadingCbRT, setLoadingCbRT] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // 載入房型
+  useEffect(() => {
+    (async () => {
+      setLoadingRooms(true);
+      const { data, error } = await supabase
+        .from("hotel_room_types")
+        .select("*")
+        .eq("property_id", hotel.id)
+        .order("display_order", { ascending: true });
+      if (error) toast.error(`Load rooms: ${error.message}`);
+      else setRooms((data as HotelRoomType[]) || []);
+      setLoadingRooms(false);
+    })();
+  }, [hotel.id, supabase]);
+
+  // 載入 Cloudbeds hotels（一次）
+  useEffect(() => {
+    if (!cbConfigured) return;
+    fetch("/api/cloudbeds?action=listHotels")
+      .then(r => r.json())
+      .then(d => setCbHotels(Array.isArray(d) ? d : []))
+      .catch(() => setCbHotels([]));
+  }, [cbConfigured]);
+
+  // 當 cloudbeds_property_id 改變 → 抓那個 property 的 room types
+  useEffect(() => {
+    if (!cbConfigured || !form.cloudbeds_property_id) {
+      setCbRoomTypes(null);
+      return;
+    }
+    setLoadingCbRT(true);
+    fetch(`/api/cloudbeds?action=listRoomTypes&propertyID=${form.cloudbeds_property_id}`)
+      .then(r => r.json())
+      .then(d => setCbRoomTypes(Array.isArray(d) ? d : []))
+      .catch(() => setCbRoomTypes([]))
+      .finally(() => setLoadingCbRT(false));
+  }, [cbConfigured, form.cloudbeds_property_id]);
+
+  function updateRoom(idx: number, patch: Partial<HotelRoomType>) {
+    setRooms(prev => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  }
+
+  function addRoom() {
+    setRooms(prev => [
+      ...prev,
+      {
+        id: `new-${Date.now()}`,
+        property_id: hotel.id,
+        code: "",
+        name: "",
+        cloudbeds_room_type_id: null,
+        ccy: "PHP",
+        fallback_price: 0,
+        pax_per_room: 2,
+        legacy_item_id: null,
+        is_active: true,
+        display_order: prev.length + 1,
+      },
+    ]);
+  }
+
+  async function deleteRoom(room: HotelRoomType) {
+    if (room.id.startsWith("new-")) {
+      setRooms(prev => prev.filter(r => r.id !== room.id));
+      return;
+    }
+    if (!confirm(`刪除房型「${room.name}」？`)) return;
+    const { error } = await supabase.from("hotel_room_types").delete().eq("id", room.id);
+    if (error) toast.error(error.message);
+    else setRooms(prev => prev.filter(r => r.id !== room.id));
+  }
+
+  async function save() {
+    setSaving(true);
+    try {
+      // 1. 更新飯店主檔
+      const { error: hErr } = await supabase
+        .from("hotel_properties")
+        .update({
+          name: form.name,
+          cloudbeds_property_id: form.cloudbeds_property_id || null,
+          contract_discount: Number(form.contract_discount),
+          is_active: form.is_active,
+          notes: form.notes || null,
+        })
+        .eq("id", hotel.id);
+      if (hErr) throw hErr;
+
+      // 2. 房型：分新增 / 更新
+      const toInsert = rooms
+        .filter(r => r.id.startsWith("new-"))
+        .map(r => ({
+          property_id: hotel.id,
+          code: r.code,
+          name: r.name,
+          cloudbeds_room_type_id: r.cloudbeds_room_type_id || null,
+          ccy: r.ccy,
+          fallback_price: Number(r.fallback_price),
+          pax_per_room: Number(r.pax_per_room),
+          is_active: r.is_active,
+          display_order: r.display_order,
+        }));
+      const toUpdate = rooms.filter(r => !r.id.startsWith("new-"));
+
+      if (toInsert.length > 0) {
+        const { error: insErr } = await supabase.from("hotel_room_types").insert(toInsert);
+        if (insErr) throw insErr;
+      }
+      for (const r of toUpdate) {
+        const { error: upErr } = await supabase
+          .from("hotel_room_types")
+          .update({
+            code: r.code,
+            name: r.name,
+            cloudbeds_room_type_id: r.cloudbeds_room_type_id || null,
+            ccy: r.ccy,
+            fallback_price: Number(r.fallback_price),
+            pax_per_room: Number(r.pax_per_room),
+            is_active: r.is_active,
+            display_order: r.display_order,
+          })
+          .eq("id", r.id);
+        if (upErr) throw upErr;
+      }
+
+      toast.success("已儲存");
+      onSaved();
+    } catch (e) {
+      toast.error(`儲存失敗：${(e as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>編輯飯店：{form.name}</DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          {/* 飯店基本設定 */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label className="text-xs">名稱</Label>
+              <Input
+                value={form.name}
+                onChange={e => setForm({ ...form, name: e.target.value })}
+                className="h-8"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Code（內部代號）</Label>
+              <Input value={form.code} disabled className="h-8 bg-muted" />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">Cloudbeds Property</Label>
+              {!cbConfigured ? (
+                <Input
+                  placeholder="API key 未設，可手動填 propertyID"
+                  value={form.cloudbeds_property_id || ""}
+                  onChange={e => setForm({ ...form, cloudbeds_property_id: e.target.value })}
+                  className="h-8"
+                />
+              ) : cbHotels === null ? (
+                <div className="flex h-8 items-center gap-1 text-xs text-muted-foreground">
+                  <RefreshCw className="h-3 w-3 animate-spin" /> 載入 Cloudbeds 飯店…
+                </div>
+              ) : (
+                <>
+                  <Select
+                    value={form.cloudbeds_property_id || "__none__"}
+                    onValueChange={v => setForm({ ...form, cloudbeds_property_id: v === "__none__" ? null : v })}
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue placeholder="選擇..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__" className="text-xs italic text-muted-foreground">
+                        （未對應）
+                      </SelectItem>
+                      {cbHotels.map(h => (
+                        <SelectItem key={h.propertyID} value={h.propertyID} className="text-xs">
+                          {h.propertyName} ({h.propertyID})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {loadingCbRT && (
+                    <p className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <RefreshCw className="h-3 w-3 animate-spin" /> 載入房型清單…
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">合約折扣（0-1，1.0 = 沒折扣）</Label>
+              <Input
+                type="number"
+                step={0.01}
+                min={0.01}
+                max={1}
+                value={form.contract_discount}
+                onChange={e => setForm({ ...form, contract_discount: Number(e.target.value) })}
+                className="h-8"
+              />
+            </div>
+            <div className="col-span-2 space-y-1">
+              <Label className="text-xs">備註</Label>
+              <Input
+                value={form.notes || ""}
+                onChange={e => setForm({ ...form, notes: e.target.value })}
+                placeholder="例：淡季限定 65 折"
+                className="h-8"
+              />
+            </div>
+          </div>
+
+          {/* 房型清單 */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">房型（{rooms.length}）</h3>
+              <Button size="sm" variant="outline" onClick={addRoom} className="h-7 text-xs">
+                <Plus className="mr-1 h-3 w-3" /> 新增房型
+              </Button>
+            </div>
+
+            {loadingRooms ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">載入中…</div>
+            ) : rooms.length === 0 ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">這家飯店還沒有房型</div>
+            ) : (
+              <div className="overflow-x-auto rounded-md border">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/50">
+                    <tr>
+                      <th className="px-2 py-1.5 text-left font-medium">Code</th>
+                      <th className="px-2 py-1.5 text-left font-medium">房型名</th>
+                      <th className="px-2 py-1.5 text-left font-medium w-44">Cloudbeds Room Type</th>
+                      <th className="px-2 py-1.5 text-right font-medium w-24">Fallback (整房)</th>
+                      <th className="px-2 py-1.5 text-center font-medium w-12">人/房</th>
+                      <th className="px-2 py-1.5 w-8"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rooms.map((r, i) => (
+                      <tr key={r.id} className="border-t">
+                        <td className="px-2 py-1">
+                          <Input
+                            value={r.code}
+                            onChange={e => updateRoom(i, { code: e.target.value })}
+                            className="h-7 text-xs"
+                          />
+                        </td>
+                        <td className="px-2 py-1">
+                          <Input
+                            value={r.name}
+                            onChange={e => updateRoom(i, { name: e.target.value })}
+                            className="h-7 text-xs"
+                          />
+                        </td>
+                        <td className="px-2 py-1">
+                          {!cbConfigured || !form.cloudbeds_property_id ? (
+                            <Input
+                              value={r.cloudbeds_room_type_id || ""}
+                              onChange={e => updateRoom(i, { cloudbeds_room_type_id: e.target.value })}
+                              className="h-7 text-xs"
+                              placeholder="先設 property"
+                            />
+                          ) : loadingCbRT ? (
+                            <div className="flex h-7 items-center gap-1 text-[10px] text-muted-foreground">
+                              <RefreshCw className="h-3 w-3 animate-spin" /> 載入…
+                            </div>
+                          ) : (
+                            <Select
+                              value={r.cloudbeds_room_type_id || "__none__"}
+                              onValueChange={v => updateRoom(i, { cloudbeds_room_type_id: v === "__none__" ? null : v })}
+                            >
+                              <SelectTrigger className="h-7 text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="__none__" className="text-xs italic text-muted-foreground">
+                                  （未對應）
+                                </SelectItem>
+                                {(cbRoomTypes || []).map(rt => (
+                                  <SelectItem key={rt.roomTypeID} value={rt.roomTypeID} className="text-xs">
+                                    {rt.roomTypeName} ({rt.roomTypeID})
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                        </td>
+                        <td className="px-2 py-1">
+                          <Input
+                            type="number"
+                            value={r.fallback_price}
+                            onChange={e => updateRoom(i, { fallback_price: Number(e.target.value) || 0 })}
+                            className="h-7 text-xs text-right"
+                          />
+                        </td>
+                        <td className="px-2 py-1">
+                          <Input
+                            type="number"
+                            min={1}
+                            value={r.pax_per_room}
+                            onChange={e => updateRoom(i, { pax_per_room: Number(e.target.value) || 1 })}
+                            className="h-7 text-xs text-center"
+                          />
+                        </td>
+                        <td className="px-1 py-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => deleteRoom(r)}
+                            className="h-7 w-7 p-0 text-muted-foreground hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={saving}>取消</Button>
+          <Button onClick={save} disabled={saving} className="bg-[#74a2b4] hover:bg-[#5e8a9c]">
+            {saving ? "儲存中…" : "儲存"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

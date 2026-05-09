@@ -92,6 +92,34 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(result.data);
     }
 
+    if (action === "listHotels") {
+      // 給 admin UI 設定 hotel_properties.cloudbeds_property_id 用
+      return NextResponse.json(hotels);
+    }
+
+    if (action === "listRoomTypes") {
+      // 給 admin UI 設定 hotel_room_types.cloudbeds_room_type_id 用
+      const propertyID = searchParams.get("propertyID");
+      if (!propertyID) {
+        return NextResponse.json({ error: "propertyID required" }, { status: 400 });
+      }
+      const headers = { Authorization: `Bearer ${config.apiKey}`, Accept: "application/json" };
+      try {
+        const res = await fetch(`${config.baseUrl}/getRoomTypes?propertyID=${propertyID}`, { headers });
+        const data = await res.json();
+        if (data.success && Array.isArray(data.data)) {
+          return NextResponse.json(
+            data.data.map((r: { roomTypeID: string | number; roomTypeName: string; maxGuests?: number }) => ({
+              roomTypeID: String(r.roomTypeID),
+              roomTypeName: r.roomTypeName,
+              maxGuests: r.maxGuests,
+            })),
+          );
+        }
+      } catch {}
+      return NextResponse.json([]);
+    }
+
     if (action === "searchReservations") {
       const query = searchParams.get("query") || "";
       const checkInFrom = searchParams.get("checkInFrom") || "";
