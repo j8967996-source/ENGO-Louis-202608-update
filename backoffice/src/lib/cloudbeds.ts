@@ -2,16 +2,16 @@
 // Cloudbeds API wrapper
 // ============================================================
 //
-// 認證：直接用 PMS API Key（不是 OAuth）
+// 認證: 直接用 PMS API Key (不是 OAuth)
 //   env: CLOUDBEDS_API_KEY     — 已在既有的 booking 整合用
 //        CLOUDBEDS_BASE_URL    — 預設 https://hotels.cloudbeds.com/api/v1.2
 //
-// 主要功能：
-//   getRate({ propertyId, roomTypeId, checkIn, checkOut })
-//     → 抓 Cloudbeds 牌價（含 cache，避免重複打 API）
-//
-// 注意：實際 API 回傳格式可能要等真接通到「報價這個 use case」時 adjust parseRate()。
-//      Cloudbeds /getRate 端點的 schema 我這邊是參考文件猜的。
+// Rate fetching:
+//   getRate({ propertyId, roomTypeId, ratePlanId?, checkIn, checkOut })
+//     → 抓 Cloudbeds 牌價, ratePlanId 不傳 = 走預設 plan,
+//       傳 = 走指定通路 (e.g. "El Nido Go" 對應 ratePlanID=208309).
+//     使用 /getRatePlans?detailedRates=true (已實測通的端點).
+//     含 DB cache (1 小時 TTL), key 包含 ratePlanId 避免不同通路互相覆蓋.
 // ============================================================
 
 import { createServiceClient } from "@/lib/supabase/server";
@@ -59,7 +59,7 @@ async function cbFetch<T = unknown>(
 }
 
 // ------------------------------------------------------------
-// 列出所有 properties（給 admin UI 設定用）
+// 列出所有 properties (給 admin UI 設定用)
 // ------------------------------------------------------------
 export interface CloudbedsHotel {
   propertyID: string;
@@ -76,7 +76,7 @@ export async function listHotels(): Promise<CloudbedsHotel[]> {
 }
 
 // ------------------------------------------------------------
-// 列出某 property 的所有 room types（給 admin UI 設定用）
+// 列出某 property 的所有 room types (給 admin UI 設定用)
 // ------------------------------------------------------------
 export interface CloudbedsRoomType {
   roomTypeID: string;
@@ -98,50 +98,104 @@ export async function listRoomTypes(propertyID: string): Promise<CloudbedsRoomTy
 }
 
 // ------------------------------------------------------------
+// 列出某 property 的所有 rate plans 名稱 (給 admin UI 設定用)
+// 用 /getRatePlans, 不帶 detailedRates, 配合一個 1-day 區間拿 ratePlanNamePublic.
+// ------------------------------------------------------------
+export interface CloudbedsRatePlan {
+  ratePlanID: string;
+  ratePlanNamePublic: string;
+  ratePlanNamePrivate?: string;
+}
+
+export async function listRatePlans(args: {
+  propertyID: string;
+  startDate: string;        // 任一個合理的查詢日 (用 today 即可)
+  endDate: string;
+}): Promise<CloudbedsRatePlan[]> {
+  const data = await cbFetch<{
+    success: boolean;
+    data?: Array<{
+      ratePlanID?: string | number | null;
+      ratePlanNamePublic?: string;
+      ratePlanNamePrivate?: string;
+    }>;
+  }>("/getRatePlans", {
+    propertyID: args.propertyID,
+    startDate: args.startDate,
+    endDate: args.endDate,
+  });
+  if (!data.success || !Array.isArray(data.data)) return [];
+  // 去重 (同 ratePlanID 在多個 roomType 會出現多次), 保留有 name 的那筆
+  const map = new Map<string, CloudbedsRatePlan>();
+  for (const r of data.data) {
+    if (r.ratePlanID == null || !r.ratePlanNamePublic) continue;
+    const id = String(r.ratePlanID);
+    if (!map.has(id)) {
+      map.set(id, {
+        ratePlanID: id,
+        ratePlanNamePublic: r.ratePlanNamePublic,
+        ratePlanNamePrivate: r.ratePlanNamePrivate,
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+// ------------------------------------------------------------
 // Rate fetching with cache
 // ------------------------------------------------------------
 export interface RateResult {
-  ratePerNight: number; // 整間房 / 每晚
+  ratePerNight: number; // 整間房 / 每晚 (多晚則為平均)
   ccy: string;
   source: "cache" | "api";
   cachedAt: string;
 }
 
-interface CloudbedsRateResponse {
+// /getRatePlans?detailedRates=true 的回傳 schema (從實測得來)
+interface CloudbedsRatePlansResponse {
   success?: boolean;
   data?: Array<{
-    date?: string;
-    rate?: number | string;
-    currency?: string;
+    rateID?: number;
+    ratePlanID?: string | number | null;       // 不存在 = 預設 plan (e.g. "Room with Breakfast")
+    ratePlanNamePublic?: string;
+    ratePlanNamePrivate?: string;
+    roomTypeID: string | number;
+    roomTypeName?: string;
+    roomRate: number;                          // 整間房 / 每晚
+    totalRate?: number;                        // 整間房 / 整段
+    roomRateDetailed?: Array<{ date: string; rate: number }>;
+    roomsAvailable?: number;
   }>;
   [k: string]: unknown;
 }
 
 /**
- * 抓某房型某段日期的「整間房 / 每晚」牌價平均值。
- * 先查 DB cache（TTL 1 小時），miss 才打 Cloudbeds /getRate。
- *
- * 注意：parseRate() 是用 Cloudbeds 文件猜的格式。
- *      實際接通時若 schema 不同（例如 rate 在另個 field），改 parseRate 即可。
+ * 抓某 property + 某房型 + (可選 rate plan) 在某段日期的「整間房 / 每晚」平均牌價.
+ * 先查 DB cache (TTL 1 小時, key 含 ratePlanId), miss 才打 Cloudbeds.
  */
 export async function getRate(args: {
   propertyId: string;
   roomTypeId: string;
-  checkIn: string; // 'YYYY-MM-DD'
-  checkOut: string; // 'YYYY-MM-DD'
+  /** 不傳 = 走預設 plan; 傳 = 走指定 rate plan (e.g. El Nido Go = "208309") */
+  ratePlanId?: string;
+  checkIn: string;                              // 'YYYY-MM-DD'
+  checkOut: string;                             // 'YYYY-MM-DD'
 }): Promise<RateResult> {
-  const { propertyId, roomTypeId, checkIn, checkOut } = args;
+  const { propertyId, roomTypeId, ratePlanId, checkIn, checkOut } = args;
   const supabase = await createServiceClient();
 
-  // 1. cache lookup
-  const { data: cached, error: cacheErr } = await supabase
+  // 1. cache lookup (NULL ratePlanId 用 .is(null), 否則 .eq)
+  let cacheQuery = supabase
     .from("cloudbeds_rate_cache")
     .select("rate_per_night, ccy, cached_at")
     .eq("cloudbeds_property_id", propertyId)
     .eq("cloudbeds_room_type_id", roomTypeId)
     .eq("check_in_date", checkIn)
-    .eq("check_out_date", checkOut)
-    .maybeSingle();
+    .eq("check_out_date", checkOut);
+  cacheQuery = ratePlanId
+    ? cacheQuery.eq("cloudbeds_rate_plan_id", ratePlanId)
+    : cacheQuery.is("cloudbeds_rate_plan_id", null);
+  const { data: cached, error: cacheErr } = await cacheQuery.maybeSingle();
   if (cacheErr) throw new Error(`rate cache read: ${cacheErr.message}`);
 
   if (cached) {
@@ -156,14 +210,16 @@ export async function getRate(args: {
     }
   }
 
-  // 2. Cloudbeds API
-  const raw = await cbFetch<CloudbedsRateResponse>("/getRate", {
+  // 2. Cloudbeds /getRatePlans?detailedRates=true (已實測過的正確端點)
+  // 這個 call 會回該 property 整段日期的所有 rate plan × room type 矩陣,
+  // 然後在 parseRate() 裡只挑我們要的 (roomTypeId + ratePlanId).
+  const raw = await cbFetch<CloudbedsRatePlansResponse>("/getRatePlans", {
     propertyID: propertyId,
-    roomTypeID: roomTypeId,
     startDate: checkIn,
     endDate: checkOut,
+    detailedRates: "true",
   });
-  const { rate, ccy } = parseRate(raw);
+  const { rate, ccy } = parseRate(raw, roomTypeId, ratePlanId);
 
   // 3. write back cache
   const cachedAt = new Date().toISOString();
@@ -171,6 +227,7 @@ export async function getRate(args: {
     {
       cloudbeds_property_id: propertyId,
       cloudbeds_room_type_id: roomTypeId,
+      cloudbeds_rate_plan_id: ratePlanId ?? null,
       check_in_date: checkIn,
       check_out_date: checkOut,
       rate_per_night: rate,
@@ -178,31 +235,66 @@ export async function getRate(args: {
       raw_response: raw,
       cached_at: cachedAt,
     },
-    { onConflict: "cloudbeds_property_id,cloudbeds_room_type_id,check_in_date,check_out_date" },
+    {
+      onConflict:
+        "cloudbeds_property_id,cloudbeds_room_type_id,cloudbeds_rate_plan_id,check_in_date,check_out_date",
+    },
   );
 
   return { ratePerNight: rate, ccy, source: "api", cachedAt };
 }
 
 /**
- * 從 Cloudbeds rate response 解析平均每晚牌價。
- * 接通後若 schema 不同，只要改這個函式（其他不用動）。
+ * 從 /getRatePlans 回傳挑出 (roomTypeId, ratePlanId) 那筆, 算平均每晚 rate.
+ *
+ * Schema (實測得到):
+ *   data: Array<{
+ *     ratePlanID?: number      // 沒有 = 預設 plan
+ *     roomTypeID: number,
+ *     roomRate: number,        // 整間房 / 每晚
+ *     roomRateDetailed: [{ date, rate }, ...]   // detailedRates=true 才有
+ *   }>
  */
-function parseRate(raw: CloudbedsRateResponse): { rate: number; ccy: string } {
+function parseRate(
+  raw: CloudbedsRatePlansResponse,
+  roomTypeId: string,
+  ratePlanId?: string,
+): { rate: number; ccy: string } {
   const arr = Array.isArray(raw.data) ? raw.data : [];
-  if (arr.length === 0) {
-    throw new Error("Cloudbeds /getRate 沒有回 data（schema 待確認）");
+  const matches = arr.filter((d) => {
+    if (String(d.roomTypeID) !== String(roomTypeId)) return false;
+    if (ratePlanId) return String(d.ratePlanID ?? "") === String(ratePlanId);
+    return d.ratePlanID == null; // 不指定 ratePlan = 預設 plan (沒 ratePlanID 那筆)
+  });
+
+  if (matches.length === 0) {
+    throw new Error(
+      `Cloudbeds 沒匹配 roomType=${roomTypeId} ratePlan=${ratePlanId ?? "(default)"}`,
+    );
   }
-  const rates = arr.map(d => Number(d.rate)).filter(n => Number.isFinite(n) && n > 0);
-  if (rates.length === 0) {
-    throw new Error("Cloudbeds /getRate 解析失敗（parseRate 需依實際回傳格式調整）");
+
+  // 多晚: roomRateDetailed 是逐日 rate, 攤平算平均.
+  // 沒 detailedRates 就退回用 roomRate (1 筆當平均).
+  const dailies: number[] = [];
+  for (const m of matches) {
+    if (Array.isArray(m.roomRateDetailed) && m.roomRateDetailed.length > 0) {
+      for (const d of m.roomRateDetailed) dailies.push(Number(d.rate));
+    } else {
+      dailies.push(Number(m.roomRate));
+    }
   }
-  const avg = rates.reduce((s, n) => s + n, 0) / rates.length;
-  const ccy = arr[0]?.currency || "PHP";
-  return { rate: avg, ccy };
+  const valid = dailies.filter((n) => Number.isFinite(n) && n > 0);
+  if (valid.length === 0) {
+    throw new Error(
+      `Cloudbeds 回傳 rate 無效 roomType=${roomTypeId} ratePlan=${ratePlanId ?? "(default)"}`,
+    );
+  }
+  const avg = valid.reduce((s, n) => s + n, 0) / valid.length;
+  // currency 不從這個回傳取 (Cloudbeds 有時不帶), 由 hotel master 的 ccy 決定; 預設 PHP.
+  return { rate: avg, ccy: "PHP" };
 }
 
-/** 強制清空 rate cache（debug 用） */
+/** 強制清空 rate cache (debug 用) */
 export async function clearRateCache() {
   const supabase = await createServiceClient();
   await supabase

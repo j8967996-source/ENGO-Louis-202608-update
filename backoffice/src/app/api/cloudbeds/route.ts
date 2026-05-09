@@ -120,6 +120,42 @@ export async function GET(request: NextRequest) {
       return NextResponse.json([]);
     }
 
+    if (action === "listRatePlans") {
+      // 給 admin UI 設定 hotel_room_types.cloudbeds_rate_plan_id 用.
+      // /getRatePlans 強制要 startDate/endDate, 這裡用 today + 1 day 當 placeholder.
+      const propertyID = searchParams.get("propertyID");
+      if (!propertyID) {
+        return NextResponse.json({ error: "propertyID required" }, { status: 400 });
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+      const headers = { Authorization: `Bearer ${config.apiKey}`, Accept: "application/json" };
+      try {
+        const res = await fetch(
+          `${config.baseUrl}/getRatePlans?propertyID=${propertyID}&startDate=${today}&endDate=${tomorrow}`,
+          { headers },
+        );
+        const data = await res.json();
+        if (data.success && Array.isArray(data.data)) {
+          // 同 ratePlanID 在多 roomType 會重複, 去重保留 name
+          const map = new Map<string, { ratePlanID: string; ratePlanNamePublic: string; ratePlanNamePrivate?: string }>();
+          for (const r of data.data as Array<{ ratePlanID?: string | number | null; ratePlanNamePublic?: string; ratePlanNamePrivate?: string }>) {
+            if (r.ratePlanID == null || !r.ratePlanNamePublic) continue;
+            const id = String(r.ratePlanID);
+            if (!map.has(id)) {
+              map.set(id, {
+                ratePlanID: id,
+                ratePlanNamePublic: r.ratePlanNamePublic,
+                ratePlanNamePrivate: r.ratePlanNamePrivate,
+              });
+            }
+          }
+          return NextResponse.json(Array.from(map.values()));
+        }
+      } catch {}
+      return NextResponse.json([]);
+    }
+
     if (action === "searchReservations") {
       const query = searchParams.get("query") || "";
       const checkInFrom = searchParams.get("checkInFrom") || "";
