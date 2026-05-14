@@ -246,6 +246,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
       group_id: form.group_id || null,
       tour_type_id: form.tour_type_id,
       is_custom: form.is_custom,
+      custom_type: form.custom_type,
     };
 
     let bookingId = booking?.id;
