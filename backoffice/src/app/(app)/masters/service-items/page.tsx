@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { createClient } from "@/lib/supabase/client";
+import { Calculator } from "lucide-react";
 
 interface TransactionCode {
   id: string;
@@ -32,6 +33,18 @@ interface ServiceItem {
   capacity_max: number | null;
   default_price: number | null;
   active: boolean;
+  // 成本 (給 quote 快速報價算毛利, 跟下面 quote_default_price 解耦)
+  cost_price: number | null;
+  cost_currency: "PHP" | "TWD" | null;
+  // 報價試算 (sales-tools/quote 客製模式) 用的欄位
+  quote_visible: boolean;
+  quote_default_price: number | null;
+  quote_currency: "PHP" | "TWD" | null;
+  quote_type: "qty" | "check" | null;
+  quote_note: string | null;
+  quote_contract_discount: number | null;
+  quote_category: string | null;
+  quote_display_order: number | null;
 }
 
 const UNIT_TYPES = [
@@ -68,11 +81,22 @@ function ServiceItemForm({
   onChange: (field: string, value: any) => void;
 }) {
   const [txCodes, setTxCodes] = useState<TransactionCode[]>([]);
+  const [quoteCategories, setQuoteCategories] = useState<string[]>([]);
 
   useEffect(() => {
     const supabase = createClient();
     supabase.from("transaction_codes").select("id, code, name").eq("active", true).order("code")
       .then(({ data }) => setTxCodes(data || []));
+    // 撈現有 quote_category 給 datalist 自動完成 (dedupe)
+    supabase.from("service_items").select("quote_category").not("quote_category", "is", null)
+      .then(({ data }) => {
+        const set = new Set<string>();
+        for (const r of data ?? []) {
+          const c = (r as { quote_category: string | null }).quote_category;
+          if (c) set.add(c);
+        }
+        setQuoteCategories([...set].sort());
+      });
   }, []);
 
   return (
@@ -204,25 +228,149 @@ function ServiceItemForm({
           onChange={(e) => onChange("default_price", e.target.value ? parseFloat(e.target.value) : null)}
         />
       </div> */}
-      <div className="space-y-2">
-        <Label>Display Color</Label>
-        <div className="flex flex-wrap gap-2">
-          {SERVICE_COLORS.map((c) => (
-            <button
-              key={c.value}
-              type="button"
-              className={`h-8 w-8 rounded-full border-2 ${
-                data.color === c.value
-                  ? "border-foreground"
-                  : "border-transparent"
-              }`}
-              style={{ backgroundColor: c.value }}
-              onClick={() => onChange("color", c.value)}
-              title={c.label}
-            />
-          ))}
-        </div>
-      </div>
+      {/* === 成本 + 報價試算設定 (整合) === */}
+      {(() => {
+        const unit = data.unit_type;
+        const costBasisLabel =
+          unit === "pax" ? "1 人份" :
+          unit === "day" ? "1 天 (整體 / 不分人)" :
+          unit === "round" ? "1 趟 (整體 / 不分人)" :
+          unit === "room_night" ? "1 間 × 1 晚 (整體, 不分人)" :
+          "1 單位";
+        const showSplitNote = unit && unit !== "pax";
+        return (
+          <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 space-y-3">
+            <div className="text-sm font-semibold text-amber-900">成本 / 報價</div>
+
+            {/* 成本價 */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Cost Price（{costBasisLabel}）</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={data.cost_price ?? ""}
+                  placeholder="0"
+                  onChange={(e) =>
+                    onChange("cost_price", e.target.value ? parseFloat(e.target.value) : null)
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Cost Currency</Label>
+                <Select
+                  value={data.cost_currency ?? ""}
+                  onValueChange={(v) => onChange("cost_currency", v || null)}
+                >
+                  <SelectTrigger><SelectValue placeholder="選..." /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="PHP">PHP</SelectItem>
+                    <SelectItem value="TWD">TWD</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            {showSplitNote && (
+              <div className="text-[10px] text-muted-foreground">
+                計算時會按人數自動攤分 (例如 1 天 1000 / 4 人 = 250 / 人).
+              </div>
+            )}
+
+            {/* 在報價試算顯示 */}
+            <div className="border-t border-amber-200 pt-3">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="quote_visible"
+                  checked={!!data.quote_visible}
+                  onChange={(e) => onChange("quote_visible", e.target.checked)}
+                  className="h-4 w-4"
+                />
+                <label htmlFor="quote_visible" className="flex items-center gap-1.5 text-sm font-semibold text-amber-900">
+                  <Calculator className="h-3.5 w-3.5" />
+                  在 /sales-tools/quote 客製模式顯示
+                </label>
+              </div>
+
+              {data.quote_visible && (
+                <div className="mt-3 space-y-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs">Quote Category（顯示用分類）</Label>
+                    <Input
+                      value={data.quote_category ?? ""}
+                      placeholder="點下拉選或自己打新分類"
+                      onChange={(e) => onChange("quote_category", e.target.value || null)}
+                      list="quote-category-list"
+                    />
+                    <datalist id="quote-category-list">
+                      {quoteCategories.map(c => <option key={c} value={c} />)}
+                    </datalist>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs">勾選方式</Label>
+                      <Select
+                        value={data.quote_type ?? ""}
+                        onValueChange={(v) => onChange("quote_type", v || null)}
+                      >
+                        <SelectTrigger><SelectValue placeholder="選..." /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="qty">可填數量 (例：餐食幾次)</SelectItem>
+                          <SelectItem value="check">只能勾選 (0 或 1)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">計價單位（顯示用）</Label>
+                      <Input
+                        value={data.quote_note ?? ""}
+                        placeholder="例：晚 / 次 / 趟"
+                        onChange={(e) => onChange("quote_note", e.target.value || null)}
+                      />
+                      <div className="text-[9px] text-muted-foreground">
+                        客製模式單價旁顯示，如「800/次」
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">排序</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        value={data.quote_display_order ?? ""}
+                        placeholder="0"
+                        onChange={(e) =>
+                          onChange("quote_display_order", e.target.value ? parseInt(e.target.value) : null)
+                        }
+                      />
+                      <div className="text-[9px] text-muted-foreground">數字小的排前面</div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-xs">同業折扣 (0–1)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={data.quote_contract_discount ?? ""}
+                      placeholder="例：0.65"
+                      onChange={(e) =>
+                        onChange("quote_contract_discount", e.target.value ? parseFloat(e.target.value) : null)
+                      }
+                    />
+                    <div className="text-[9px] text-muted-foreground">
+                      合作社拿幾折 (0.65 = 65 折 / 留空 = 不打折)
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -269,6 +417,26 @@ export default function ServiceItemsPage() {
               style={{ backgroundColor: r.color }}
             />
           ),
+        },
+        {
+          key: "cost_price",
+          label: "Cost / Quote",
+          render: (r) => {
+            const priceStr = r.cost_price != null ? `${r.cost_currency ?? ""} ${r.cost_price}` : null;
+            if (r.quote_visible) {
+              return (
+                <span className="inline-flex items-center gap-1 rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-800">
+                  <Calculator className="h-3 w-3" />
+                  {priceStr ?? "未設價"}
+                </span>
+              );
+            }
+            return priceStr ? (
+              <span className="text-[10px] text-amber-800">{priceStr}</span>
+            ) : (
+              <span className="text-[10px] text-muted-foreground">—</span>
+            );
+          },
         },
       ]}
       defaultValues={{ unit_type: "day", color: "#6B7280", category: "Other", active: true }}
