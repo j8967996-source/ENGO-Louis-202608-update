@@ -184,6 +184,7 @@ export const DEFAULT_ITEMS: CostItem[] = [
 // 行程組合
 // ------------------------------------------------------------
 export interface Tour {
+  code: string;            // 對應 DB tour_types.code (查預設住宿用)
   days: number;
   route: string;
   tg: TgType;
@@ -193,6 +194,7 @@ export interface Tour {
 
 export const TOURS: Record<string, Tour> = {
   "海龜團": {
+    code: "SEA TURTLE",
     days: 6, route: "2D Island 2D Nacpan", tg: "Group6",
     note: "併團（最少 6 人成行）",
     items: { h_s_twin: 3, n_nbr: 2, t_pvt: 2,
@@ -200,35 +202,41 @@ export const TOURS: Record<string, Tour> = {
              m_hc: 1, m_pos: 1, m_meal: 2 },
   },
   "SOUL 1": {
+    code: "S1",
     days: 5, route: "2D Island 1D Nacpan", tg: "PV",
     items: { h_s_twin: 3, n_nbg: 1, t_a: 1, t_b: 1,
              fe_etdf: 1, fe_lag_a: 1, il_canopy: 1,
              m_hc: 1, m_pos: 1, m_meal: 2 },
   },
   "SOUL 2": {
+    code: "S2",
     days: 5, route: "3D Island", tg: "PV",
     items: { h_s_twin: 4, t_a: 1, t_b: 1, t_c: 1,
              fe_etdf: 1, fe_lag_a: 1, fe_lag_d: 1,
              m_hc: 1, m_meal: 3 },
   },
   "SOUL 3": {
+    code: "S3",
     days: 5, route: "2D Island 1D Scuda", tg: "PV",
     items: { h_s_twin: 4, t_a: 1, t_c: 1, d_fd_3: 1,
              fe_etdf: 1, fe_lag_a: 1, m_hc: 1, m_meal: 2 },
   },
   "SOUL 4": {
+    code: "S4",
     days: 5, route: "1D Island 1D PIG Island 1D Nacpan", tg: "PV",
     items: { h_s_twin: 3, n_nbg: 1, t_a: 1, o_pig: 1,
              fe_etdf: 1, fe_lag_a: 1,
              m_hc: 1, m_meal: 1, m_meal800: 2 },
   },
   "SOUL 5": {
+    code: "S5",
     days: 6, route: "2D Island 1D Inland 1D Nacpan", tg: "PV",
     items: { h_s_twin: 4, n_nbg: 1, t_a: 1, t_c: 1, il_inland: 1,
              fe_etdf: 1, fe_lag_a: 1, fe_lag_d: 1,
              m_hc: 1, m_pos: 1, m_meal: 2, m_meal800: 1 },
   },
   "SOUL 6": {
+    code: "S6",
     days: 6, route: "3D Island 1D Nacpan", tg: "PV",
     items: { h_s_twin: 4, n_nbg: 1, t_a: 1, t_b: 1, t_c: 1,
              il_canopy: 1,
@@ -236,6 +244,7 @@ export const TOURS: Record<string, Tour> = {
              m_hc: 1, m_pos: 1, m_meal: 3 },
   },
   "SOUL 7": {
+    code: "S7",
     days: 6, route: "2D Island 1D Scuda 1D Nacpan", tg: "PV",
     items: { h_s_twin: 4, n_nbg: 1, t_a: 1, t_c: 1, d_fd_3: 1,
              il_canopy: 1,
@@ -243,6 +252,7 @@ export const TOURS: Record<string, Tour> = {
              m_hc: 1, m_pos: 1, m_meal: 2 },
   },
   "SOUL 8": {
+    code: "S8",
     days: 6, route: "1D Island 1D Inland 1D East Scuda 1D Nacpan", tg: "PV",
     items: { h_s_twin: 3, n_nbg: 1, s_ursula: 1,
              t_a: 1, t_c: 1, d_fd_3: 1, il_inland: 1,
@@ -250,12 +260,14 @@ export const TOURS: Record<string, Tour> = {
              m_hc: 1, m_pos: 1, m_meal: 1, m_meal800: 2 },
   },
   "SOUL 9": {
+    code: "S9",
     days: 6, route: "2D Island 1D PIG Island 1D Nacpan", tg: "PV",
     items: { h_s_twin: 3, n_nbg: 1, t_a: 1, t_c: 1, o_pig: 1,
              fe_etdf: 1, fe_lag_a: 1, fe_lag_d: 1,
              m_hc: 1, m_pos: 1, m_meal: 2, m_meal800: 1 },
   },
   "SOUL 10": {
+    code: "S10",
     days: 7, route: "3D Island 1D Inland 1D Nacpan", tg: "PV",
     items: { h_s_twin: 5, n_nbg: 1, t_a: 1, t_c: 1, il_inland: 1,
              il_canopy: 1,

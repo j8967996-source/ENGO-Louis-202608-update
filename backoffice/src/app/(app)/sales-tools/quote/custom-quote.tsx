@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, Copy, Trash2, AlertTriangle } from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
 import {
   TOURS, DEFAULT_ITEMS, getCustomQuote, isPeak, getEffectivePrice, getTG,
   calcPartnerScenariosForCustom,
@@ -44,6 +45,28 @@ export function CustomQuote({ admin }: { admin: boolean }) {
     activeQtyMap: items,
   });
 
+  // tour_types code → default_hotel_room_type_id, 載入套餐時自動帶住宿用
+  const [defaultHotelByCode, setDefaultHotelByCode] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const supabase = createClient();
+    let cancelled = false;
+    supabase
+      .from("tour_types")
+      .select("code, default_hotel_room_type_id")
+      .not("default_hotel_room_type_id", "is", null)
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        const map: Record<string, string> = {};
+        for (const row of data) {
+          if (row.code && row.default_hotel_room_type_id) {
+            map[row.code] = row.default_hotel_room_type_id;
+          }
+        }
+        setDefaultHotelByCode(map);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   // 合併 DEFAULT_ITEMS (機票/包車/島嶼遊/陸地活動/餐食/...) + 動態住宿
   const allItems = useMemo<CostItem[]>(() => [...DEFAULT_ITEMS, ...hotelItems], [hotelItems]);
 
@@ -77,11 +100,15 @@ export function CustomQuote({ admin }: { admin: boolean }) {
     if (!name) return;
     const tour = TOURS[name];
     if (!tour) return;
-    // 套餐裡的住宿項目 (h_s_twin 等) 已搬到飯店主檔, 對不到 ID 的 silent 跳過.
-    // user 看到非住宿類項目自動帶入後, 自己手動加住宿.
+    // 套餐裡的舊住宿項目 (h_s_twin 等) silent 跳過, 改從 tour_types.default_hotel_room_type_id 帶
     const filtered: Record<string, number> = {};
     for (const [id, qty] of Object.entries(tour.items)) {
       if (allItems.some((it) => it.id === id)) filtered[id] = qty;
+    }
+    // 自動帶入預設住宿房型 (主檔已設 default_hotel_room_type_id 才帶, 晚數 = days - 1)
+    const defaultHotelId = defaultHotelByCode[tour.code];
+    if (defaultHotelId && hotelItems.some((it) => it.id === defaultHotelId)) {
+      filtered[defaultHotelId] = tour.days - 1;
     }
     setItems(filtered);
     setTgType(tour.tg);
