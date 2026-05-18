@@ -311,14 +311,16 @@ export function CrudPage<T extends { id: string; active?: boolean }>({
       </div>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
+        <DialogContent className="max-w-lg max-h-[90vh] flex flex-col gap-0 p-0">
+          <DialogHeader className="px-6 pt-6 pb-2 shrink-0">
             <DialogTitle>
               {(editing as any)?.id ? `Edit ${title}` : `New ${title}`}
             </DialogTitle>
           </DialogHeader>
-          {editing && renderForm(editing, handleChange)}
-          <DialogFooter>
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-2">
+            {editing && renderForm(editing, handleChange)}
+          </div>
+          <DialogFooter className="px-6 pb-6 pt-3 border-t shrink-0">
             <Button
               variant="outline"
               onClick={() => setDialogOpen(false)}

@@ -2,6 +2,7 @@
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
+import { Zap, Wrench } from "lucide-react";
 import { QuickQuote } from "./quick-quote";
 import { CustomQuote } from "./custom-quote";
 
@@ -24,8 +25,8 @@ export function QuoteTabs({ admin }: { admin: boolean }) {
 
       <Tabs defaultValue="quick">
         <TabsList>
-          <TabsTrigger value="quick">⚡ 快速報價</TabsTrigger>
-          <TabsTrigger value="custom">🛠 客製報價</TabsTrigger>
+          <TabsTrigger value="quick"><Zap className="mr-1 h-4 w-4" />快速報價</TabsTrigger>
+          <TabsTrigger value="custom"><Wrench className="mr-1 h-4 w-4" />客製報價</TabsTrigger>
         </TabsList>
         <TabsContent value="quick" className="mt-3">
           <QuickQuote admin={admin} />

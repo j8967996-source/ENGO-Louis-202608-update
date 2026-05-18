@@ -432,6 +432,7 @@ function HotelEditDialog({
           ccy: r.ccy,
           fallback_price: Number(r.fallback_price),
           pax_per_room: Number(r.pax_per_room),
+          legacy_item_id: r.legacy_item_id || null,
           is_active: r.is_active,
           display_order: r.display_order,
         }));
@@ -450,6 +451,7 @@ function HotelEditDialog({
             ccy: r.ccy,
             fallback_price: Number(r.fallback_price),
             pax_per_room: Number(r.pax_per_room),
+            legacy_item_id: r.legacy_item_id || null,
             is_active: r.is_active,
             display_order: r.display_order,
           })
@@ -608,6 +610,7 @@ function HotelEditDialog({
                       <th className="px-2 py-1.5 text-left font-medium w-56">Cloudbeds Room Type</th>
                       <th className="px-2 py-1.5 text-right font-medium w-32">Fallback (整房)</th>
                       <th className="px-2 py-1.5 text-center font-medium w-16">人/房</th>
+                      <th className="px-2 py-1.5 text-left font-medium w-32" title="legacy 對應 id (booking import 用), 如 h_s_twin. 新報價系統不再使用.">套餐 ID</th>
                       <th className="px-2 py-1.5 w-10"></th>
                     </tr>
                   </thead>
@@ -663,8 +666,9 @@ function HotelEditDialog({
                         <td className="px-2 py-1">
                           <Input
                             type="number"
-                            value={r.fallback_price}
-                            onChange={e => updateRoom(i, { fallback_price: Number(e.target.value) || 0 })}
+                            value={r.fallback_price === 0 ? "" : r.fallback_price}
+                            placeholder="0"
+                            onChange={e => updateRoom(i, { fallback_price: e.target.value === "" ? 0 : Number(e.target.value) })}
                             className="h-7 text-xs text-right"
                           />
                         </td>
@@ -675,6 +679,14 @@ function HotelEditDialog({
                             value={r.pax_per_room}
                             onChange={e => updateRoom(i, { pax_per_room: Number(e.target.value) || 1 })}
                             className="h-7 text-xs text-center"
+                          />
+                        </td>
+                        <td className="px-2 py-1">
+                          <Input
+                            value={r.legacy_item_id ?? ""}
+                            onChange={e => updateRoom(i, { legacy_item_id: e.target.value || null })}
+                            className="h-7 text-xs"
+                            placeholder="例: h_s_twin"
                           />
                         </td>
                         <td className="px-1 py-1">

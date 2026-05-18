@@ -61,9 +61,9 @@ export async function POST(
     return NextResponse.json({ error: e instanceof Error ? e.message : "unknown" }, { status: 500 });
   }
 
-  // 抓 HTT booking 當前狀態
+  // 抓 HTT booking 當前狀態 (含 route_id, HTT 那邊可能改路線)
   const bRes = await fetch(
-    `${HTT_BASE_URL}/rest/v1/bookings?id=eq.${push.htt_booking_id}&select=id,booking_number,status,tour_date,tour_time,pax_count,is_private,boat_type,billing_to,deleted_at,updated_at`,
+    `${HTT_BASE_URL}/rest/v1/bookings?id=eq.${push.htt_booking_id}&select=id,booking_number,status,tour_date,tour_time,pax_count,is_private,boat_type,billing_to,route_id,deleted_at,updated_at`,
     { headers: { apikey: HTT_API_KEY, Authorization: `Bearer ${token}` } }
   );
   if (!bRes.ok) {
@@ -72,16 +72,36 @@ export async function POST(
   const rows = await bRes.json();
   const httBooking = rows[0] || null;
 
-  // 抓 guests 數 (作為 actual pax 比對)
+  // 抓 guests + 加總 total_amount (HTT 那邊改 private/route 後價格會跟著變)
   let actualGuestCount: number | null = null;
+  let actualTotalAmount: number | null = null;
   if (httBooking && !httBooking.deleted_at) {
     const gRes = await fetch(
-      `${HTT_BASE_URL}/rest/v1/guests?booking_id=eq.${push.htt_booking_id}&select=id`,
+      `${HTT_BASE_URL}/rest/v1/guests?booking_id=eq.${push.htt_booking_id}&select=id,tour_rate,lagoon_fee,etdf_fee`,
       { headers: { apikey: HTT_API_KEY, Authorization: `Bearer ${token}` } }
     );
     if (gRes.ok) {
       const gs = await gRes.json();
-      actualGuestCount = Array.isArray(gs) ? gs.length : null;
+      if (Array.isArray(gs)) {
+        actualGuestCount = gs.length;
+        actualTotalAmount = gs.reduce(
+          (s, g) => s + Number(g.tour_rate ?? 0) + Number(g.lagoon_fee ?? 0) + Number(g.etdf_fee ?? 0),
+          0,
+        );
+      }
+    }
+  }
+
+  // 抓 route name (顯示 Tour 字母用; HTT 那邊改路線後字母會變)
+  let actualRouteName: string | null = null;
+  if (httBooking?.route_id) {
+    const rRes = await fetch(
+      `${HTT_BASE_URL}/rest/v1/routes?id=eq.${httBooking.route_id}&select=name`,
+      { headers: { apikey: HTT_API_KEY, Authorization: `Bearer ${token}` } }
+    );
+    if (rRes.ok) {
+      const rs = await rRes.json();
+      actualRouteName = rs[0]?.name ?? null;
     }
   }
 
@@ -96,6 +116,9 @@ export async function POST(
         is_private: httBooking.is_private,
         boat_type: httBooking.boat_type,
         billing_to: httBooking.billing_to,
+        route_id: httBooking.route_id,
+        route_name: actualRouteName,
+        total_amount: actualTotalAmount,
         deleted_at: httBooking.deleted_at,
         htt_updated_at: httBooking.updated_at,
       }

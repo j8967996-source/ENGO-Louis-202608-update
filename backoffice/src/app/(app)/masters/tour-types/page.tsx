@@ -39,6 +39,13 @@ interface TourType {
   duration_days: number | null;
   duration_nights: number | null;
   active: boolean;
+  default_hotel_room_type_id: string | null;
+}
+
+interface RoomTypeOption {
+  id: string;
+  name: string;
+  hotel_properties: { name: string } | null;
 }
 
 interface ServiceItem {
@@ -71,6 +78,24 @@ export default function TourTypesPage() {
 
   // Template state
   const [serviceItems, setServiceItems] = useState<ServiceItem[]>([]);
+  const [roomTypes, setRoomTypes] = useState<RoomTypeOption[]>([]);
+  // 住宿安排 (每晚一個 room_type_id; index 0 = N1, index 1 = N2, ...)
+  // null = 該晚還沒設; undefined 不會出現 (依 duration_nights 動態 fill)
+  const [hotelNights, setHotelNights] = useState<(string | null)[]>([]);
+
+  // 同步 hotelNights 長度跟 editing.duration_nights 一致
+  // (admin 在 dialog 內改 nights 數值時用; openEdit 已自帶正確長度)
+  useEffect(() => {
+    if (!dialogOpen) return;
+    const nights = Number(editing?.duration_nights ?? 0);
+    setHotelNights((prev) => {
+      if (prev.length === nights) return prev;
+      const resized: (string | null)[] = Array(nights).fill(null);
+      for (let i = 0; i < Math.min(prev.length, nights); i++) resized[i] = prev[i];
+      return resized;
+    });
+  }, [dialogOpen, editing?.duration_nights]);
+
   const [templateRows, setTemplateRows] = useState<TemplateRow[]>([]);
   const [templateLoading, setTemplateLoading] = useState(false);
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
@@ -118,18 +143,38 @@ export default function TourTypesPage() {
       .eq("active", true)
       .order("category").order("code")
       .then(({ data }) => setServiceItems(data || []));
+    supabase
+      .from("hotel_room_types")
+      .select("id, name, hotel_properties!inner(name)")
+      .eq("is_active", true)
+      .order("display_order")
+      .then(({ data }) => setRoomTypes(((data as unknown) as RoomTypeOption[]) || []));
   }, []);
 
   function openNew() {
     setEditing({ active: true });
     setTemplateRows([]);
+    setHotelNights([]);
     setDialogOpen(true);
   }
 
-  function openEdit(row: TourType) {
+  async function openEdit(row: TourType) {
     setEditing({ ...row });
     setNewRow({ service_item_id: "", day_number: "", quantity_ratio: "1", sort_order: "0" });
     fetchTemplates(row.id);
+    // 載入該 tour 已設定的 nights
+    const { data: nightData } = await supabase
+      .from("tour_type_hotel_nights")
+      .select("night_number, hotel_room_type_id")
+      .eq("tour_type_id", row.id);
+    const nights = Number(row.duration_nights ?? 0);
+    const arr: (string | null)[] = Array(nights).fill(null);
+    for (const n of (nightData ?? []) as { night_number: number; hotel_room_type_id: string }[]) {
+      if (n.night_number >= 1 && n.night_number <= nights) {
+        arr[n.night_number - 1] = n.hotel_room_type_id;
+      }
+    }
+    setHotelNights(arr);
     setDialogOpen(true);
   }
 
@@ -137,18 +182,55 @@ export default function TourTypesPage() {
     if (!editing) return;
     setSaving(true);
     const { id, ...payload } = editing as any;
+    let savedId = id as string | undefined;
     let error;
     if (id) {
       ({ error } = await supabase.from("tour_types").update(payload).eq("id", id));
     } else {
-      ({ error } = await supabase.from("tour_types").insert(payload));
+      const ins = await supabase.from("tour_types").insert(payload).select("id").single();
+      error = ins.error;
+      savedId = (ins.data as { id: string } | null)?.id;
     }
-    if (error) toast.error(error.message);
-    else {
-      toast.success(id ? "Updated" : "Created");
-      setDialogOpen(false);
-      fetchRows();
+    if (error) {
+      toast.error(error.message);
+      setSaving(false);
+      return;
     }
+    // 同步 tour_type_hotel_nights:
+    //   有設 room_type_id → upsert; 沒設 (null) → 刪掉該 night row
+    if (savedId) {
+      const tourId = savedId;
+      const rowsToUpsert = hotelNights
+        .map((roomId, idx) => roomId ? { tour_type_id: tourId, night_number: idx + 1, hotel_room_type_id: roomId } : null)
+        .filter((r): r is { tour_type_id: string; night_number: number; hotel_room_type_id: string } => r !== null);
+      const nightsToDelete = hotelNights
+        .map((roomId, idx) => roomId == null ? idx + 1 : null)
+        .filter((n): n is number => n !== null);
+
+      if (rowsToUpsert.length > 0) {
+        const { error: upErr } = await supabase.from("tour_type_hotel_nights").upsert(rowsToUpsert, { onConflict: "tour_type_id,night_number" });
+        if (upErr) {
+          toast.error(`住宿存檔失敗: ${upErr.message}`);
+          setSaving(false);
+          return;
+        }
+      }
+      if (nightsToDelete.length > 0) {
+        const { error: delErr } = await supabase.from("tour_type_hotel_nights")
+          .delete()
+          .eq("tour_type_id", tourId)
+          .in("night_number", nightsToDelete);
+        if (delErr) {
+          toast.error(`住宿刪除失敗: ${delErr.message}`);
+          setSaving(false);
+          return;
+        }
+      }
+    }
+
+    toast.success(id ? "Updated" : "Created");
+    setDialogOpen(false);
+    fetchRows();
     setSaving(false);
   }
 
@@ -360,6 +442,71 @@ export default function TourTypesPage() {
                   rows={2}
                 />
               </div>
+
+              {/* 住宿安排 — 每晚一個房型 (對齊 duration_nights) */}
+              {(() => {
+                const nights = Number(editing.duration_nights ?? 0);
+                if (!nights || nights <= 0) {
+                  return (
+                    <div className="rounded-md border border-amber-200 bg-amber-50/50 p-3 text-xs text-amber-900">
+                      設定 Duration (Nights) 後才能安排住宿
+                    </div>
+                  );
+                }
+                return (
+                  <div className="rounded-md border border-cyan-200 bg-cyan-50/50 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="text-sm font-semibold text-cyan-900">住宿安排 ({nights} 晚)</Label>
+                      {hotelNights[0] && nights > 1 && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-[10px]"
+                          onClick={() => {
+                            const first = hotelNights[0];
+                            setHotelNights(Array(nights).fill(first));
+                          }}
+                        >
+                          以 N1 套用所有晚
+                        </Button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {Array.from({ length: nights }, (_, idx) => {
+                        const nn = idx + 1;
+                        return (
+                          <div key={nn} className="flex min-w-0 items-center gap-2">
+                            <span className="w-8 shrink-0 text-xs font-medium text-cyan-900">N{nn}</span>
+                            <select
+                              value={hotelNights[idx] ?? ""}
+                              onChange={(e) => {
+                                const v = e.target.value || null;
+                                setHotelNights((prev) => {
+                                  const next = [...prev];
+                                  next[idx] = v;
+                                  return next;
+                                });
+                              }}
+                              className="min-w-0 flex-1 truncate rounded-md border border-input bg-background px-2 py-1 text-xs"
+                            >
+                              <option value="">(未設)</option>
+                              {roomTypes.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.hotel_properties?.name ?? "?"} — {r.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground">
+                      快速報價成本 = Σ(每晚 fallback_price / pax_per_room). 沒設的會在報價頁顯示「未設」警示.
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Templates section — only when editing existing */}
               {isEditing && (

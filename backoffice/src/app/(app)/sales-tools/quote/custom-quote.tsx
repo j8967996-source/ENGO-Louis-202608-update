@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -10,13 +10,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { ChevronDown, Copy, Trash2, AlertTriangle } from "lucide-react";
 import {
-  TOURS, DEFAULT_ITEMS, getCustomQuote, isPeak, getEffectivePrice, getTG,
-  calcPartnerScenariosForCustom,
+  getCustomQuote, isPeak, getEffectivePrice, getTG, calcCost,
+  calcPartnerScenariosForCustom, SEASON_MARGIN, DEFAULTS, opexPerPaxTWD,
   type CostItem, type TgType,
 } from "@/lib/quote-data";
 import {
   PAX_OPTIONS, MONTHS, ExportDialog, AdminBreakdown, PartnerDiscount,
-  usePartnerDiscount, useHotelAccommodationItems, NumberInput,
+  usePartnerDiscount, useHotelAccommodationItems, useQuoteItems, useTourTypePricing,
+  NumberInput, CategoryLabel,
 } from "./_shared";
 
 export function CustomQuote({ admin }: { admin: boolean }) {
@@ -35,6 +36,8 @@ export function CustomQuote({ admin }: { admin: boolean }) {
   const [openCats, setOpenCats] = useState<Record<string, boolean>>({});
   const [exportOpen, setExportOpen] = useState(false);
   const [exportText, setExportText] = useState("");
+  // 最終報價金額 (客服手動填; null = 沒填 → 用建議售價匯出)
+  const [finalPrice, setFinalPrice] = useState<number | null>(null);
   const [partnerDiscount, setPartnerDiscount] = usePartnerDiscount();
 
   // 動態住宿項目 (從 hotel_room_types 主檔生, 含 Cloudbeds 即時價).
@@ -44,12 +47,46 @@ export function CustomQuote({ admin }: { admin: boolean }) {
     activeQtyMap: items,
   });
 
-  // 合併 DEFAULT_ITEMS (機票/包車/島嶼遊/陸地活動/餐食/...) + 動態住宿
-  const allItems = useMemo<CostItem[]>(() => [...DEFAULT_ITEMS, ...hotelItems], [hotelItems]);
+  // DB 報價項目 (admin 在 /masters/service-items 維護, quote_visible=true 才會出現)
+  const { items: dbItems } = useQuoteItems();
+  const { tourTypes, getPresetItems, getSellPrice } = useTourTypePricing();
+
+  // 合併: 報價項目 (admin 在 service_items 維護) + 住宿 (hotel_room_types).
+  // 兩者 id 系統不同 (service_items.code vs hotel UUID / legacy_item_id), 不會衝突.
+  const allItems = useMemo<CostItem[]>(() => [...dbItems, ...hotelItems], [dbItems, hotelItems]);
+
+  // 套餐自身的成本/牌價快照 (固定不變, 不受 user 改 items/tgDays 影響).
+  // 用 calcCost 算「套餐原本的成本」, 跟用 user 編輯後 items 算的 result.cost 是兩件事.
+  const presetSnapshot = useMemo(() => {
+    if (!presetName) return null;
+    const tour = tourTypes?.find(t => t.id === presetName);
+    if (!tour) return null;
+    const sell = getSellPrice(presetName, pax, month);
+    if (!sell) return null;
+    const priceTWD = sell.currency === "PHP" ? sell.price * DEFAULTS.rate : sell.price;
+    if (priceTWD <= 0) return null;
+    const items0 = getPresetItems(presetName);
+    const tgDays0 = tour.duration_days ?? 0;
+    const cost0 = calcCost(items0, pax, tgType, tgDays0, DEFAULTS.rate, allItems);
+    const opexPP = opexPerPaxTWD(DEFAULTS.monthlyOpexTWD, DEFAULTS.monthlyPax);
+    return {
+      priceTWD: Math.round(priceTWD),
+      costTWD: cost0.totalTWD,
+      opexPP,
+      grossMargin: priceTWD > 0 ? (priceTWD - cost0.totalTWD) / priceTWD : 0,
+      netMargin: priceTWD > 0 ? (priceTWD - cost0.totalTWD - opexPP) / priceTWD : 0,
+    };
+  }, [presetName, tourTypes, getPresetItems, getSellPrice, pax, month, tgType, allItems]);
+
+  // 目標毛利率 = 套餐原毛利 + 1% (緩衝). 自訂後維持差不多毛利, 不用季節預設 40/45%.
+  const presetTargetMargin = useMemo(() => {
+    if (!presetSnapshot) return null;
+    return Math.max(0, Math.min(0.95, presetSnapshot.grossMargin + 0.01));
+  }, [presetSnapshot]);
 
   const result = useMemo(
-    () => getCustomQuote({ items, pax, tgType, tgDays, month, catalog: allItems }),
-    [items, pax, tgType, tgDays, month, allItems],
+    () => getCustomQuote({ items, pax, tgType, tgDays, month, catalog: allItems, targetMarginOverride: presetTargetMargin }),
+    [items, pax, tgType, tgDays, month, allItems, presetTargetMargin],
   );
 
   const hasAnyItem = useMemo(
@@ -57,9 +94,21 @@ export function CustomQuote({ admin }: { admin: boolean }) {
     [items, tgDays],
   );
 
+  // 套餐選單顯示文字 (避免 SelectTrigger 預設顯示 value=UUID)
+  function formatTourLabel(t: { code: string; name: string; duration_days: number | null; duration_nights: number | null }) {
+    const dur = t.duration_days != null && t.duration_nights != null
+      ? `${t.duration_days}D${t.duration_nights}N`
+      : t.duration_days != null ? `${t.duration_days}D` : "";
+    return `${t.code}${dur ? ` (${dur})` : ""} · ${t.name}`;
+  }
+  const selectedTour = tourTypes?.find(t => t.id === presetName) ?? null;
+  const tourTriggerLabel = selectedTour
+    ? formatTourLabel(selectedTour)
+    : <span className="text-muted-foreground">選擇套餐基底</span>;
+
   const partnerScenarios = useMemo(
-    () => (admin && hasAnyItem ? calcPartnerScenariosForCustom({ items, tgType, tgDays, month, discount: partnerDiscount, catalog: allItems }) : []),
-    [admin, hasAnyItem, items, tgType, tgDays, month, partnerDiscount, allItems],
+    () => (admin && hasAnyItem ? calcPartnerScenariosForCustom({ items, tgType, tgDays, month, discount: partnerDiscount, catalog: allItems, targetMarginOverride: presetTargetMargin }) : []),
+    [admin, hasAnyItem, items, tgType, tgDays, month, partnerDiscount, allItems, presetTargetMargin],
   );
 
   // 按類別分組
@@ -72,28 +121,38 @@ export function CustomQuote({ admin }: { admin: boolean }) {
     return g;
   }, [allItems]);
 
-  function loadPreset(name: string | null) {
-    setPresetName(name ?? "");
-    if (!name) return;
-    const tour = TOURS[name];
-    if (!tour) return;
-    // 套餐裡的住宿項目 (h_s_twin 等) 已搬到飯店主檔, 對不到 ID 的 silent 跳過.
-    // user 看到非住宿類項目自動帶入後, 自己手動加住宿.
-    const filtered: Record<string, number> = {};
-    for (const [id, qty] of Object.entries(tour.items)) {
-      if (allItems.some((it) => it.id === id)) filtered[id] = qty;
+  // 標記「剛載入套餐」, 等 allItems ready 後 useEffect 會自動展開類別
+  const [pendingExpandPreset, setPendingExpandPreset] = useState(false);
+
+  function loadPreset(tourId: string | null) {
+    setPresetName(tourId ?? "");
+    if (!tourId) {
+      setPendingExpandPreset(false);
+      return;
     }
-    setItems(filtered);
-    setTgType(tour.tg);
-    setTgDays(tour.days);
-    // 自動展開有項目的類別
-    const cats: Record<string, boolean> = {};
-    Object.keys(filtered).forEach(id => {
-      const it = allItems.find(x => x.id === id);
-      if (it) cats[it.cat] = true;
-    });
-    setOpenCats(cats);
+    const tour = tourTypes?.find(t => t.id === tourId);
+    if (!tour) return;
+    // 直接帶入全部 preset items (對不到 allItems 的會在 UI silent 跳過, calcCost 也會 silent 跳過)
+    const presetItems = getPresetItems(tourId);
+    setItems(presetItems);
+    setTgDays(tour.duration_days ?? 0);
+    setPendingExpandPreset(true);
   }
+
+  // 套餐載入後, 等 allItems ready 再展開有對應項目的類別
+  useEffect(() => {
+    if (!pendingExpandPreset || allItems.length === 0) return;
+    const cats: Record<string, boolean> = {};
+    for (const [code, qty] of Object.entries(items)) {
+      if (!qty) continue;
+      const it = allItems.find(x => x.id === code);
+      if (it) cats[it.cat] = true;
+    }
+    if (Object.keys(cats).length > 0) {
+      setOpenCats(prev => ({ ...prev, ...cats }));
+    }
+    setPendingExpandPreset(false);
+  }, [pendingExpandPreset, allItems, items]);
 
   function setQty(id: string, qty: number) {
     setItems(prev => ({ ...prev, [id]: Math.max(0, qty) }));
@@ -117,18 +176,28 @@ export function CustomQuote({ admin }: { admin: boolean }) {
 
   function handleCopy() {
     if (!hasAnyItem) return;
+    const today = new Date();
+    const fmt = (d: Date) => d.toLocaleDateString("zh-TW", { year: "numeric", month: "2-digit", day: "2-digit" });
+    const expireAt = new Date(today.getTime() + 7 * 86400000);
+    const presetLabel = selectedTour ? `${selectedTour.code} · ${selectedTour.name}` : null;
     const lines: string[] = [];
-    lines.push("═════════════════════════════");
-    lines.push("     El Nido 客製報價");
-    lines.push("═════════════════════════════");
-    lines.push(`日期：${new Date().toLocaleDateString("zh-TW")}`);
-    if (presetName) lines.push(`基底套餐：${presetName}`);
-    lines.push(`人數：${pax} 人 · ${tgDays} 天`);
-    lines.push(`月份：${month}月（${result.peak ? "旺季" : "淡季"}）`);
+
+    lines.push("✦ EL NIDO 客製報價 ✦");
+    lines.push("──────────────────────────────");
+    lines.push(`報價日期　${fmt(today)}`);
+    lines.push(`有效期限　${fmt(expireAt)}（7 天）`);
+    if (presetLabel) lines.push(`套餐基底　${presetLabel}`);
+    lines.push(`團體規模　${pax} 人 / ${tgDays} 天 / ${month} 月`);
     lines.push("");
     lines.push("【行程內容】");
+    lines.push("");
+
+    // 把所有住宿類別合併成一個 section, 跳過交通類別 (客戶看的不需要)
+    const isHotelCat = (c: string) => c.includes("住宿");
+    const isSkipCat = (c: string) => c.includes("交通") || c.includes("包車");
 
     Object.entries(grouped).forEach(([cat, catItems]) => {
+      if (isHotelCat(cat) || isSkipCat(cat)) return;
       const active = catItems.filter(it => (items[it.id] || 0) > 0);
       if (active.length === 0) return;
       lines.push(cat);
@@ -136,15 +205,55 @@ export function CustomQuote({ admin }: { admin: boolean }) {
         const q = items[it.id];
         const noteSuf = it.note ? it.note : "";
         const qStr = it.type === "check" ? "" : ` × ${q}${noteSuf}`;
-        lines.push(`  ・${it.name}${qStr}`);
+        lines.push(`  ・ ${it.name}${qStr}`);
       });
+      lines.push("");
     });
 
+    // 合併住宿: 一個「住宿」標題, 子項標 飯店 · 房型 × 晚數
+    const hotelLines: string[] = [];
+    Object.entries(grouped).forEach(([cat, catItems]) => {
+      if (!isHotelCat(cat)) return;
+      const active = catItems.filter(it => (items[it.id] || 0) > 0);
+      if (active.length === 0) return;
+      // 從 cat 字串取出飯店名 "住宿（XXX）"
+      const m = cat.match(/[（(]([^）)]+)[）)]/);
+      const hotelName = m ? m[1] : cat;
+      active.forEach(it => {
+        const q = items[it.id];
+        const noteSuf = it.note ? it.note : "晚";
+        const qStr = it.type === "check" ? "" : ` × ${q}${noteSuf}`;
+        hotelLines.push(`  ・ ${hotelName} · ${it.name}${qStr}`);
+      });
+    });
+    if (hotelLines.length > 0) {
+      lines.push("住宿");
+      lines.push(...hotelLines);
+      lines.push("");
+    }
+
+    lines.push("【團費包含】");
+    lines.push("  ・ 專業中英嚮導");
+    lines.push("  ・ 出海行程費用");
+    lines.push("  ・ 陸地行程費用");
+    lines.push("  ・ 每日早/午餐/部分晚餐");
+    lines.push("  ・ 愛妮島交通接駁");
+    lines.push("  ・ 愛妮島出海證/瀉湖稅");
+    lines.push("  ・ 救生衣.面鏡.膠鞋.出海毛巾");
     lines.push("");
-    lines.push("───────────────────────────");
-    lines.push(`每人報價：NT$ ${result.suggested.toLocaleString()}`);
-    lines.push(`整團報價：NT$ ${(result.suggested * pax).toLocaleString()}`);
-    lines.push("═════════════════════════════");
+    lines.push("【團費不包含】");
+    lines.push("  ・ 來回機票");
+    lines.push("  ・ 餐食自理部分");
+    lines.push("  ・ 當地導遊/船家小費");
+    lines.push("  ・ 蛙鞋租借");
+    lines.push("");
+    lines.push("──────────────────────────────");
+    const exportPrice = finalPrice != null && finalPrice > 0 ? finalPrice : result.suggested;
+    const deposit = Math.round(exportPrice * pax * 0.5);
+    lines.push(`每人報價　NT$ ${exportPrice.toLocaleString()}`);
+    lines.push(`整團報價　NT$ ${(exportPrice * pax).toLocaleString()}`);
+    lines.push(`訂　　金　NT$ ${deposit.toLocaleString()}（整團 50%）`);
+    lines.push("──────────────────────────────");
 
     setExportText(lines.join("\n"));
     setExportOpen(true);
@@ -157,13 +266,13 @@ export function CustomQuote({ admin }: { admin: boolean }) {
         <CardContent className="flex flex-wrap items-center gap-2 py-3">
           <span className="text-xs font-medium text-muted-foreground">從套餐載入：</span>
           <Select value={presetName} onValueChange={loadPreset}>
-            <SelectTrigger className="h-8 w-44 text-xs">
-              <SelectValue placeholder="選擇套餐基底" />
+            <SelectTrigger className="h-8 w-56 text-xs">
+              <span className="truncate">{tourTriggerLabel}</span>
             </SelectTrigger>
             <SelectContent>
-              {Object.entries(TOURS).map(([name, t]) => (
-                <SelectItem key={name} value={name} className="text-xs">
-                  {name} ({t.days}D · {t.route})
+              {(tourTypes ?? []).map((t) => (
+                <SelectItem key={t.id} value={t.id} className="text-xs">
+                  {formatTourLabel(t)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -232,11 +341,11 @@ export function CustomQuote({ admin }: { admin: boolean }) {
             </div>
             {isPeak(month) ? (
               <Badge className="bg-amber-100 text-[10px] text-amber-800 hover:bg-amber-100">
-                旺季 · 目標毛利 50%
+                旺季 · 目標毛利 {Math.round(SEASON_MARGIN.peak * 100)}%
               </Badge>
             ) : (
               <Badge className="bg-emerald-100 text-[10px] text-emerald-800 hover:bg-emerald-100">
-                淡季 · 目標毛利 45%
+                淡季 · 目標毛利 {Math.round(SEASON_MARGIN.low * 100)}%
               </Badge>
             )}
           </div>
@@ -300,8 +409,11 @@ export function CustomQuote({ admin }: { admin: boolean }) {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid gap-1.5 md:grid-cols-2">
-            {Object.entries(grouped).map(([cat, catItems]) => {
+          {(() => {
+            const entries = Object.entries(grouped);
+            const accomEntries = entries.filter(([cat]) => cat.startsWith("住宿"));
+            const otherEntries = entries.filter(([cat]) => !cat.startsWith("住宿"));
+            const renderCard = ([cat, catItems]: [string, CostItem[]]) => {
               const open = openCats[cat] ?? false;
               const activeCount = categoryActiveCount(catItems);
               return (
@@ -312,7 +424,7 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                     className="flex w-full items-center justify-between bg-muted/50 px-3 py-2 text-left hover:bg-muted"
                   >
                     <span className="text-xs font-semibold">
-                      {cat}
+                      <CategoryLabel cat={cat} />
                       {activeCount > 0 && (
                         <span className="ml-1.5 rounded bg-[#74a2b4] px-1.5 py-0.5 text-[10px] font-bold text-white">
                           {activeCount}
@@ -377,16 +489,20 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                               </div>
                               <div className="mt-0.5 text-[10px] text-muted-foreground">
                                 {acc ? (
-                                  <>
-                                    <span className="line-through opacity-60">{sym}{Math.round(acc.rawRatePerPax).toLocaleString()}</span>
-                                    <span className="ml-1 rounded bg-cyan-100 px-1 py-0.5 font-semibold text-cyan-800">
-                                      {Math.round(acc.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
-                                    </span>
-                                  </>
+                                  acc.contractDiscount < 1 ? (
+                                    <>
+                                      <span className="line-through opacity-60">{sym}{Math.round(acc.rawRatePerPax).toLocaleString()}</span>
+                                      <span className="ml-1 rounded bg-cyan-100 px-1 py-0.5 font-semibold text-cyan-800">
+                                        {Math.round(acc.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>{sym}{Math.round(eff).toLocaleString()}</>
+                                  )
                                 ) : (
                                   <>
                                     {sym}{it.price.toLocaleString()}
-                                    {it.contractDiscount && (
+                                    {it.contractDiscount != null && it.contractDiscount < 1 && (
                                       <span className="ml-1 rounded bg-emerald-100 px-1 py-0.5 font-semibold text-emerald-800">
                                         {Math.round(it.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
                                       </span>
@@ -414,8 +530,14 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                   )}
                 </div>
               );
-            })}
-          </div>
+            };
+            return (
+              <div className="grid gap-1.5 md:grid-cols-2">
+                <div className="grid auto-rows-min grid-cols-1 gap-1.5">{otherEntries.map(renderCard)}</div>
+                <div className="grid auto-rows-min grid-cols-1 gap-1.5">{accomEntries.map(renderCard)}</div>
+              </div>
+            );
+          })()}
         </CardContent>
       </Card>
 
@@ -428,6 +550,29 @@ export function CustomQuote({ admin }: { admin: boolean }) {
         </Card>
       ) : (
         <>
+          {presetSnapshot && (
+            <Card className="border-2 border-emerald-300 bg-gradient-to-br from-emerald-50 to-emerald-100">
+              <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    套餐原牌價（每人）
+                  </div>
+                  <div className="text-2xl font-extrabold tracking-tight text-emerald-800">
+                    NT$ {presetSnapshot.priceTWD.toLocaleString()}
+                  </div>
+                </div>
+                <div className="text-xs leading-relaxed text-emerald-900">
+                  <div>以此價成交：</div>
+                  <div>
+                    毛利率（不含攤分） <span className="font-bold">{(presetSnapshot.grossMargin * 100).toFixed(1)}%</span>
+                  </div>
+                  <div>
+                    淨利率（含攤分） <span className="font-bold">{(presetSnapshot.netMargin * 100).toFixed(1)}%</span>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
           <div className="grid gap-3 md:grid-cols-2">
             <Card className="border-2 border-[#74a2b4] bg-gradient-to-br from-cyan-50 to-cyan-100">
               <CardContent className="py-4 text-center">
@@ -439,7 +584,9 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                 </div>
                 <div className="text-xs text-muted-foreground">
                   整團 NT$ {(result.suggested * pax).toLocaleString()} · {pax} 人 ·{" "}
-                  {result.peak ? "旺季 50%" : "淡季 45%"} 目標毛利
+                  {presetTargetMargin != null
+                    ? `對齊套餐 ${Math.round(result.targetMargin * 100)}% 目標毛利`
+                    : `${result.peak ? "旺季" : "淡季"} ${Math.round(result.targetMargin * 100)}% 目標毛利`}
                 </div>
               </CardContent>
             </Card>
@@ -459,6 +606,65 @@ export function CustomQuote({ admin }: { admin: boolean }) {
               </CardContent>
             </Card>
           </div>
+
+          {/* 客服手動填的最終報價金額 (複製報價單時用這個, 沒填就 fallback 用建議售價) */}
+          <Card className="border-2 border-[#6b46c1] bg-gradient-to-br from-violet-50 to-purple-50">
+            <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="flex items-center gap-3">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    最終報價金額（每人）
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">給客戶看的最後價；空白就用建議售價</div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-semibold text-[#6b46c1]">NT$</span>
+                  <NumberInput
+                    min={0}
+                    value={finalPrice ?? 0}
+                    onChange={(n) => setFinalPrice(n > 0 ? n : null)}
+                    className="h-9 w-28 text-right text-lg font-bold"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setFinalPrice(result.suggested)}
+                    className="h-8 px-2 text-[10px]"
+                  >
+                    用建議價
+                  </Button>
+                  {finalPrice != null && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setFinalPrice(null)}
+                      className="h-8 px-2 text-[10px] text-muted-foreground"
+                    >
+                      清空
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {finalPrice != null && finalPrice > 0 && (
+                <div className="text-xs leading-relaxed text-[#5b21b6]">
+                  <div>整團 NT$ {(finalPrice * pax).toLocaleString()}</div>
+                  <div>
+                    此價毛利率 <span className="font-bold">{(((finalPrice - result.cost.totalTWD) / finalPrice) * 100).toFixed(1)}%</span>
+                    {" · "}
+                    淨利率 <span className="font-bold">{(((finalPrice - result.cost.totalTWD - result.opexPP) / finalPrice) * 100).toFixed(1)}%</span>
+                  </div>
+                  {finalPrice < result.minPrice && (
+                    <div className="text-red-600 font-semibold flex items-center gap-1 mt-0.5">
+                      <AlertTriangle className="h-3 w-3" />
+                      低於最低能報 NT$ {result.minPrice.toLocaleString()}, 會虧錢!
+                    </div>
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
 
           {admin && (
             <>
