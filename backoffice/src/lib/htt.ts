@@ -235,8 +235,9 @@ export interface HttGuestInput {
   sequence: number;
 }
 
-// 預設國籍 (ENGO 沒存 nationality, 99% 客人是台灣); 例外的導遊事後到 HTT 改
-export const DEFAULT_NATIONALITY = "Taiwan";
+// 預設國籍 (ENGO 沒存 nationality, 99% 客人是台灣); 例外的導遊事後到 HTT 改.
+// HTT 系統用兩字母 ISO code, 不是全名.
+export const DEFAULT_NATIONALITY = "TW";
 
 export async function createBookingGuests(
   token: string,

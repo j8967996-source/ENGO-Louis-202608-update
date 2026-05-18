@@ -52,6 +52,9 @@ interface HttActualState {
   tour_date?: string | null;
   is_private?: boolean | null;
   boat_type?: string | null;
+  route_id?: string | null;
+  route_name?: string | null;
+  total_amount?: number | null;
   deleted_at?: string | null;
   htt_updated_at?: string | null;
   missing?: boolean;
@@ -256,6 +259,14 @@ function PushCard({
   const httDeleted = isPushed && (a?.missing || !!a?.deleted_at);
   const paxMismatch = isPushed && a && !a.missing && a.guest_count !== null && a.guest_count !== undefined && p.pax_count !== null && a.guest_count !== p.pax_count;
   const statusOnHold = isPushed && a?.status === "On Hold";
+  // HTT 那邊可能改過 is_private / route / 金額, 用 sync 回來的 actual_state 為準顯示.
+  const hasFreshActual = isPushed && a && !a.missing && !a.deleted_at;
+  const displayIsPrivate = hasFreshActual && a.is_private !== undefined ? !!a.is_private : !!p.is_private;
+  const privateMismatch = hasFreshActual && a.is_private !== undefined && !!a.is_private !== !!p.is_private;
+  const displayRouteName = hasFreshActual && a.route_name ? a.route_name : (p.route_name ?? null);
+  const routeMismatch = hasFreshActual && !!a.route_name && a.route_name !== p.route_name;
+  const displayTotal = hasFreshActual && a.total_amount != null ? a.total_amount : p.total_amount;
+  const totalMismatch = hasFreshActual && a.total_amount != null && p.total_amount != null && Number(a.total_amount) !== Number(p.total_amount);
 
   const statusLabel = isPushing ? "Pushing…" : isPartial ? "Pushed (Partial)" : isPushed ? "Pushed" : "Draft";
   const pax = p.pax_count ?? p.guests.length;
@@ -275,13 +286,19 @@ function PushCard({
         {/* 大寫 Tour 字母 + Private/Group 色塊 (放這裡確保不被 truncate 影響) */}
         <div className="text-center">
           <div className="text-[10px] uppercase tracking-widest text-[#9ca3af]">Tour</div>
-          <div className="text-3xl font-bold text-[#74a2b4] leading-tight">{p.route_name || "—"}</div>
+          <div
+            className="text-3xl font-bold text-[#74a2b4] leading-tight"
+            title={routeMismatch ? `HTT 端已改路線為 ${displayRouteName} (ENGO 原推: ${p.route_name})` : undefined}
+          >
+            {displayRouteName || "—"}{routeMismatch ? <span className="text-amber-500 text-base">*</span> : null}
+          </div>
           <div
             className={`mt-1 inline-block rounded-full text-[9px] font-semibold uppercase tracking-wider px-2 py-[1px] ${
-              p.is_private ? "bg-[#74a2b4]/30 text-[#1a5c4e]" : "bg-[#e8f5f1] text-[#1a5c4e]"
+              displayIsPrivate ? "bg-[#74a2b4]/30 text-[#1a5c4e]" : "bg-[#e8f5f1] text-[#1a5c4e]"
             }`}
+            title={privateMismatch ? `HTT 端已改為 ${displayIsPrivate ? "Private" : "Group"} (ENGO 原推: ${p.is_private ? "Private" : "Group"})` : undefined}
           >
-            {p.is_private ? "Private" : "Group"}
+            {displayIsPrivate ? "Private" : "Group"}{privateMismatch ? " *" : ""}
           </div>
         </div>
 
@@ -292,10 +309,12 @@ function PushCard({
             <span>{p.tour_date} {p.tour_time?.slice(0, 5)}</span>
             <span className="text-[#d1d5db] font-normal">·</span>
             <span>{pax} pax</span>
-            {isPushed && p.total_amount !== null && (
+            {isPushed && displayTotal !== null && (
               <>
                 <span className="text-[#d1d5db] font-normal">·</span>
-                <span>PHP {Number(p.total_amount).toLocaleString()}</span>
+                <span title={totalMismatch ? `HTT 端目前 PHP ${Number(a?.total_amount).toLocaleString()} (ENGO 原推: PHP ${Number(p.total_amount).toLocaleString()})` : undefined}>
+                  PHP {Number(displayTotal).toLocaleString()}{totalMismatch ? <span className="text-amber-500"> *</span> : null}
+                </span>
               </>
             )}
             {isPushed && p.htt_booking_number && (

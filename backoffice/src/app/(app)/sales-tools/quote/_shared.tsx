@@ -5,7 +5,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Copy, Handshake } from "lucide-react";
+import {
+  Copy, Handshake,
+  Plane, Truck, Hotel as HotelIcon, Sailboat, Trees, Waves, Ship,
+  Coins, Bus, UtensilsCrossed, PiggyBank, Calendar, Tag,
+  Sparkles, Gift, Camera, Ticket, Music, Wine, Cake, Heart,
+  CheckCircle2, AlertTriangle, XCircle, BarChart3,
+  type LucideIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import type { PartnerScenario, CostItem } from "@/lib/quote-data";
@@ -45,7 +52,7 @@ export function ExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="flex max-h-[90vh] max-w-lg flex-col">
         <DialogHeader>
           <DialogTitle>報價單</DialogTitle>
         </DialogHeader>
@@ -53,7 +60,7 @@ export function ExportDialog({
           id="export-textarea"
           value={text}
           readOnly
-          className="min-h-[280px] font-mono text-xs"
+          className="min-h-0 flex-1 resize-none overflow-auto font-mono text-xs"
         />
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -132,7 +139,7 @@ export function AdminBreakdown({
             {tgInfo && cost.tgPhp > 0 && (
               <div className="flex justify-between rounded bg-white/70 px-2 py-1">
                 <span className="text-muted-foreground">
-                  👨‍✈️ 導遊 {tgInfo.tgType}/{pax}人/{tgInfo.days}天 × ₱{tgInfo.perDayPhp}
+                  導遊 {tgInfo.tgType}/{pax}人/{tgInfo.days}天 × ₱{tgInfo.perDayPhp}
                 </span>
                 <span className="font-medium">{fmtPhp(cost.tgPhp)}</span>
               </div>
@@ -164,6 +171,7 @@ export function AdminBreakdown({
 //   qty=0 顯示 fallback 價就好, 使用者實際選了 (qty>0) 才查 Cloudbeds.
 type AccommodationRow = {
   id: string;
+  legacy_item_id: string | null;        // 對應 quote-data.ts 內 TOURS 的住宿 id (h_s_twin 等)
   name: string;
   ccy: "PHP" | "TWD";
   fallback_price: number;
@@ -204,7 +212,7 @@ export function useHotelAccommodationItems({
     let cancelled = false;
     supabase
       .from("hotel_room_types")
-      .select("id, name, ccy, fallback_price, pax_per_room, hotel_properties!inner(name, contract_discount, is_active)")
+      .select("id, legacy_item_id, name, ccy, fallback_price, pax_per_room, hotel_properties!inner(name, contract_discount, is_active)")
       .eq("is_active", true)
       .order("display_order", { ascending: true })
       .then(({ data }) => {
@@ -218,6 +226,14 @@ export function useHotelAccommodationItems({
     return () => { cancelled = true; };
   }, [supabase]);
 
+  // 對外 id: 優先用 legacy_item_id (對得上 TOURS 套餐定義的 h_s_twin 等),
+  // 沒設才用 UUID. 內部 fetch 仍要 hotel_room_types.id (UUID), 透過 idToUuid 對應.
+  const externalId = (r: AccommodationRow) => r.legacy_item_id || r.id;
+  const idToUuid = useMemo(() => {
+    if (!rows) return new Map<string, string>();
+    return new Map(rows.map((r) => [externalId(r), r.id]));
+  }, [rows]);
+
   // 2. 計算 base items (fallback 價, qty=0 顯示用)
   const baseItems: CostItem[] = useMemo(() => {
     if (!rows) return [];
@@ -228,8 +244,8 @@ export function useHotelAccommodationItems({
       const rawPerPax = Number(r.fallback_price) / pax;
       const eff = rawPerPax * discount;
       return {
-        cat: `🏨 住宿（${property?.name ?? "未知"}）`,
-        id: r.id,
+        cat: `住宿（${property?.name ?? "未知"}）`,
+        id: externalId(r),
         name: r.name,
         price: eff,                     // per-pax-per-night, 已套合約折扣
         ccy: r.ccy,
@@ -245,10 +261,10 @@ export function useHotelAccommodationItems({
     });
   }, [rows]);
 
-  // 3. 算依賴 key (有 qty>0 + 屬於主檔的 id 排序 join)
+  // 3. 算依賴 key (有 qty>0 + 屬於主檔的 id 排序 join, 用對外 id)
   const activeIdsKey = useMemo(() => {
     if (!rows) return "";
-    const known = new Set(rows.map((r) => r.id));
+    const known = new Set(rows.map(externalId));
     return Object.entries(activeQtyMap)
       .filter(([id, q]) => q > 0 && known.has(id))
       .map(([id]) => id)
@@ -272,8 +288,9 @@ export function useHotelAccommodationItems({
     Promise.all(
       ids.map(async (id): Promise<readonly [string, LiveOverride | null]> => {
         try {
+          const uuid = idToUuid.get(id) ?? id;
           const res = await fetch(
-            `/api/cloudbeds/rate?room_type_id=${id}&check_in=${checkInDate}&check_out=${checkOutDate}`,
+            `/api/cloudbeds/rate?room_type_id=${uuid}&check_in=${checkInDate}&check_out=${checkOutDate}`,
           );
           if (!res.ok) return [id, null] as const;
           const data = await res.json();
@@ -320,6 +337,309 @@ export function useHotelAccommodationItems({
 
   const hasFallback = Object.values(overrides).some((ov) => ov.source === "fallback");
   return { items, loading, hasFallback, ready: rows !== null };
+}
+
+// ================================================================
+// useQuoteItems — 從 service_items.quote_visible=true 載入報價試算用項目
+// (機票/包車/活動/餐食/雜費/...). 住宿走 useHotelAccommodationItems, 不在這.
+// admin 在 /masters/service-items 改 cost_price 即時生效.
+// 註: 原 quote_default_price + quote_currency 跟 cost_price + cost_currency 概念重疊,
+//     已合併到 cost_*. quote_default_price + quote_currency 是 orphan column.
+// ================================================================
+interface QuoteItemRow {
+  id: string;
+  code: string;
+  name: string;
+  cost_price: number | null;
+  cost_currency: "PHP" | "TWD" | null;
+  quote_type: "qty" | "check" | null;
+  quote_note: string | null;
+  quote_contract_discount: number | null;
+  quote_category: string | null;
+  quote_display_order: number | null;
+}
+
+export function useQuoteItems(): { items: CostItem[]; ready: boolean } {
+  const supabase = useMemo(() => createClient(), []);
+  const [rows, setRows] = useState<QuoteItemRow[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    supabase
+      .from("service_items")
+      .select("id, code, name, cost_price, cost_currency, quote_type, quote_note, quote_contract_discount, quote_category, quote_display_order")
+      .eq("quote_visible", true)
+      .eq("active", true)
+      .order("quote_category", { ascending: true })
+      .order("quote_display_order", { ascending: true })
+      .then(({ data }) => {
+        if (cancelled) return;
+        setRows((data ?? []) as QuoteItemRow[]);
+      });
+    return () => { cancelled = true; };
+  }, [supabase]);
+
+  const items: CostItem[] = useMemo(() => {
+    if (!rows) return [];
+    return rows
+      .filter((r) => r.cost_price != null && r.cost_currency && r.quote_type && r.quote_category)
+      .map((r) => ({
+        cat: r.quote_category!,
+        id: r.code,
+        name: r.name,
+        price: Number(r.cost_price),
+        ccy: r.cost_currency!,
+        type: r.quote_type!,
+        note: r.quote_note ?? undefined,
+        contractDiscount: r.quote_contract_discount ?? undefined,
+      }));
+  }, [rows]);
+
+  return { items, ready: rows !== null };
+}
+
+// ================================================================
+// useTourTypePricing — 快速報價用. 從 DB 載入:
+//   - tour_types (套餐主檔)
+//   - tour_type_templates + service_items (套餐結構, 算成本用)
+//   - service_item_prices (售價, 按 tour × pax × 日期 區間查)
+//
+// 提供:
+//   - tourTypes: 套餐清單 (給 UI 選團型用)
+//   - getSellPrice(tourTypeId, pax, month): 整套售價
+//       (sum service_item_prices.unit_price for matching rows)
+//   - getCost(tourTypeId, pax, rate): 整套成本 (PHP, per-pax)
+//       按 unit_type 攤分: pax → cost×qty / day,round → cost×qty/pax / room_night → cost×qty/pax
+// ================================================================
+export interface TourTypeDB {
+  id: string;
+  code: string;
+  name: string;
+  duration_days: number | null;
+  duration_nights: number | null;
+  default_hotel_room_type_id: string | null;
+}
+
+interface HotelRoomTypeForCost {
+  id: string;
+  legacy_item_id: string | null;
+  name: string;
+  ccy: "PHP" | "TWD";
+  fallback_price: number;
+  pax_per_room: number;
+  hotel_properties: { name: string } | null;
+}
+
+interface TourHotelNightRow {
+  tour_type_id: string;
+  night_number: number;
+  hotel_room_type_id: string;
+}
+
+interface ServiceItemPriceRow {
+  service_item_id: string;
+  tour_type_id: string | null;
+  tier_min: number;
+  tier_max: number | null;
+  unit_price: number;
+  currency: "PHP" | "TWD";
+  effective_from: string;
+  effective_to: string;
+}
+
+interface TourTemplateRow {
+  tour_type_id: string;
+  service_item_id: string;
+  quantity_ratio: number;
+  service_items: {
+    code: string;
+    name: string;
+    unit_type: string;
+    cost_price: number | null;
+    cost_currency: "PHP" | "TWD" | null;
+  } | null;
+}
+
+function monthToRepresentativeDate(month: number): string {
+  const y = new Date().getFullYear();
+  return `${y}-${String(month).padStart(2, "0")}-15`; // 用 15 號當該月代表日, 避免月初月底跨期
+}
+
+export interface TourCostBreakdownItem {
+  code: string;
+  name: string;
+  unit_type: string;
+  perPaxPHP: number;     // 攤分後的 per-pax PHP 成本
+  source: "ok" | "missing_cost";
+}
+
+export interface TourCostResult {
+  perPaxPHP: number;
+  totalPHP: number;
+  items: TourCostBreakdownItem[];
+  missingCount: number;  // 沒填 cost_price 的項目數 (admin 提示用)
+}
+
+export function useTourTypePricing() {
+  const supabase = useMemo(() => createClient(), []);
+  const [tourTypes, setTourTypes] = useState<TourTypeDB[] | null>(null);
+  const [templates, setTemplates] = useState<TourTemplateRow[] | null>(null);
+  const [prices, setPrices] = useState<ServiceItemPriceRow[] | null>(null);
+  const [rooms, setRooms] = useState<HotelRoomTypeForCost[] | null>(null);
+  const [hotelNights, setHotelNights] = useState<TourHotelNightRow[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      supabase.from("tour_types")
+        .select("id, code, name, duration_days, duration_nights, default_hotel_room_type_id")
+        .eq("active", true)
+        .neq("code", "CUSTOM")    // CUSTOM 在客製模式, 不在快速報價列
+        .order("code"),
+      supabase.from("tour_type_templates")
+        .select("tour_type_id, service_item_id, quantity_ratio, service_items(code, name, unit_type, cost_price, cost_currency)"),
+      supabase.from("service_item_prices")
+        .select("service_item_id, tour_type_id, tier_min, tier_max, unit_price, currency, effective_from, effective_to"),
+      supabase.from("hotel_room_types")
+        .select("id, legacy_item_id, name, ccy, fallback_price, pax_per_room, hotel_properties!inner(name)"),
+      supabase.from("tour_type_hotel_nights")
+        .select("tour_type_id, night_number, hotel_room_type_id"),
+    ]).then(([ttRes, tmplRes, prRes, roomRes, nightRes]) => {
+      if (cancelled) return;
+      setTourTypes((ttRes.data ?? []) as TourTypeDB[]);
+      setTemplates((tmplRes.data ?? []) as unknown as TourTemplateRow[]);
+      setPrices((prRes.data ?? []) as ServiceItemPriceRow[]);
+      setRooms((roomRes.data ?? []) as unknown as HotelRoomTypeForCost[]);
+      setHotelNights((nightRes.data ?? []) as TourHotelNightRow[]);
+    });
+    return () => { cancelled = true; };
+  }, [supabase]);
+
+  function getSellPrice(tourTypeId: string, pax: number, month: number): { price: number; currency: "PHP" | "TWD" } | null {
+    if (!prices) return null;
+    const date = monthToRepresentativeDate(month);
+    const rows = prices.filter(p =>
+      p.tour_type_id === tourTypeId &&
+      pax >= p.tier_min &&
+      (p.tier_max == null || pax <= p.tier_max) &&
+      date >= p.effective_from &&
+      date <= p.effective_to
+    );
+    if (rows.length === 0) return null;
+    const sum = rows.reduce((acc, r) => acc + Number(r.unit_price), 0);
+    return { price: sum, currency: rows[0].currency };
+  }
+
+  function getCost(tourTypeId: string, pax: number, rate: number): TourCostResult | null {
+    if (!templates || !tourTypes) return null;
+    const tour = tourTypes.find(t => t.id === tourTypeId);
+    const rows = templates.filter(t => t.tour_type_id === tourTypeId);
+    const items: TourCostBreakdownItem[] = [];
+    let totalPHP = 0;
+
+    // 1. template 內項目 (非住宿)
+    for (const t of rows) {
+      const si = t.service_items;
+      if (!si) continue;
+      const qty = Number(t.quantity_ratio);
+      if (si.cost_price == null || !si.cost_currency) {
+        items.push({ code: si.code, name: si.name, unit_type: si.unit_type, perPaxPHP: 0, source: "missing_cost" });
+        continue;
+      }
+      // per-pax cost (1 人份):
+      //   pax       → cost × qty (qty 是次數, 已是 per-pax)
+      //   day/round → cost × qty / pax (整體攤分)
+      //   room_night→ cost × qty / pax (簡化, 之後接 hotel_room_types 再精算)
+      const isPax = si.unit_type === "pax";
+      const perPaxNative = isPax
+        ? Number(si.cost_price) * qty
+        : (Number(si.cost_price) * qty) / Math.max(1, pax);
+      const perPaxPHP = si.cost_currency === "PHP" ? perPaxNative : perPaxNative / rate;
+      items.push({ code: si.code, name: si.name, unit_type: si.unit_type, perPaxPHP, source: "ok" });
+      totalPHP += perPaxPHP;
+    }
+
+    // 2. 住宿成本 — 從 tour_type_hotel_nights 逐晚累加
+    //    每晚 perPaxNight = fallback_price / pax_per_room
+    if (tour) {
+      const nights = Number(tour.duration_nights ?? 0);
+      if (nights > 0) {
+        const myNights = (hotelNights ?? []).filter(n => n.tour_type_id === tour.id);
+        const nightMap = new Map(myNights.map(n => [n.night_number, n.hotel_room_type_id]));
+
+        for (let nn = 1; nn <= nights; nn++) {
+          const roomId = nightMap.get(nn);
+          if (!roomId) {
+            items.push({ code: `[住宿 N${nn}]`, name: "(未設, 去 /masters/tour-types 設定)", unit_type: "room_night", perPaxPHP: 0, source: "missing_cost" });
+            continue;
+          }
+          const room = rooms?.find(r => r.id === roomId);
+          if (!room) {
+            items.push({ code: `[住宿 N${nn}]`, name: "(房型已刪除)", unit_type: "room_night", perPaxPHP: 0, source: "missing_cost" });
+            continue;
+          }
+          if (!room.fallback_price || room.fallback_price <= 0) {
+            const hotelName = room.hotel_properties?.name ?? "?";
+            items.push({ code: `[住宿 N${nn}]`, name: `${hotelName} - ${room.name} (未設 fallback_price)`, unit_type: "room_night", perPaxPHP: 0, source: "missing_cost" });
+            continue;
+          }
+          const ppr = Math.max(1, Number(room.pax_per_room));
+          const perPaxNightNative = Number(room.fallback_price) / ppr;
+          const perPaxNightPHP = room.ccy === "PHP" ? perPaxNightNative : perPaxNightNative / rate;
+          const hotelName = room.hotel_properties?.name ?? "?";
+          items.push({ code: `[住宿 N${nn}]`, name: `${hotelName} - ${room.name}`, unit_type: "room_night", perPaxPHP: perPaxNightPHP, source: "ok" });
+          totalPHP += perPaxNightPHP;
+        }
+      }
+    }
+
+    return {
+      perPaxPHP: totalPHP,
+      totalPHP: totalPHP * pax,
+      items,
+      missingCount: items.filter(i => i.source === "missing_cost").length,
+    };
+  }
+
+  // 給客製模式「載入套餐基底」用: 把 tour_type_templates 內項目轉成 {service_item.code: qty}
+  // 同個 service_item 多筆 (跨天) 會 qty 累加. 另外把住宿從 tour_type_hotel_nights 按房型聚合帶入.
+  function getPresetItems(tourTypeId: string): Record<string, number> {
+    if (!templates) return {};
+    const out: Record<string, number> = {};
+    for (const t of templates) {
+      if (t.tour_type_id !== tourTypeId) continue;
+      const code = t.service_items?.code;
+      if (!code) continue;
+      out[code] = (out[code] ?? 0) + Number(t.quantity_ratio);
+    }
+    // 住宿: 從 tour_type_hotel_nights 按 hotel_room_type_id 聚合, 沒設就用 default_hotel_room_type_id × duration_nights.
+    // 注意: hotelItems 對外的 id 是 legacy_item_id || UUID (相容舊 TOURS h_s_twin 等), 寫入時要對齊.
+    const tour = tourTypes?.find(t => t.id === tourTypeId);
+    const roomExternalId = (uuid: string) => {
+      const r = rooms?.find(x => x.id === uuid);
+      return r?.legacy_item_id || uuid;
+    };
+    const myNights = (hotelNights ?? []).filter(n => n.tour_type_id === tourTypeId);
+    if (myNights.length > 0) {
+      for (const n of myNights) {
+        if (!n.hotel_room_type_id) continue;
+        const eid = roomExternalId(n.hotel_room_type_id);
+        out[eid] = (out[eid] ?? 0) + 1;
+      }
+    } else if (tour?.default_hotel_room_type_id && tour.duration_nights) {
+      const eid = roomExternalId(tour.default_hotel_room_type_id);
+      out[eid] = Number(tour.duration_nights);
+    }
+    return out;
+  }
+
+  return {
+    tourTypes,
+    ready: tourTypes !== null && templates !== null && prices !== null && rooms !== null && hotelNights !== null,
+    getSellPrice,
+    getPresetItems,
+    getCost,
+  };
 }
 
 // ================================================================
@@ -436,15 +756,27 @@ export function PartnerDiscount({
             >
               {(current.netMargin * 100).toFixed(1)}%
             </span>{" "}
-            {current.netMargin >= 0.15 ? "✅ 健康" : current.netMargin >= 0 ? "⚠️ 微利" : "❌ 虧錢"}
+            {current.netMargin >= 0.15 ? (
+              <span className="inline-flex items-center gap-1 text-emerald-700">
+                <CheckCircle2 className="h-3.5 w-3.5" />健康
+              </span>
+            ) : current.netMargin >= 0 ? (
+              <span className="inline-flex items-center gap-1 text-amber-700">
+                <AlertTriangle className="h-3.5 w-3.5" />微利
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-rose-700">
+                <XCircle className="h-3.5 w-3.5" />虧錢
+              </span>
+            )}
           </div>
         </div>
       )}
 
       {discount > 0 && (
         <div>
-          <div className="mb-1 text-[10px] font-semibold uppercase text-cyan-800">
-            📊 同團型 × 各人數合作淨利率
+          <div className="mb-1 inline-flex items-center gap-1 text-[10px] font-semibold uppercase text-cyan-800">
+            <BarChart3 className="h-3 w-3" />同團型 × 各人數合作淨利率
           </div>
           <div className="overflow-x-auto rounded border border-cyan-200 bg-white/70">
             <table className="w-full text-[11px]">
@@ -474,7 +806,7 @@ export function PartnerDiscount({
                       : s.netMargin >= 0
                       ? "text-amber-700"
                       : "text-rose-700";
-                  const lbl = s.netMargin >= 0.15 ? "✅" : s.netMargin >= 0 ? "⚠️" : "❌";
+                  const LblIcon = s.netMargin >= 0.15 ? CheckCircle2 : s.netMargin >= 0 ? AlertTriangle : XCircle;
                   return (
                     <tr key={s.pax} className={isCurrent ? "bg-cyan-100/40 font-semibold" : "border-t border-cyan-100"}>
                       <td className="px-2 py-1 text-center">{s.pax}</td>
@@ -483,7 +815,7 @@ export function PartnerDiscount({
                       <td className={`px-2 py-1 text-right font-semibold tabular-nums ${cls}`}>
                         {(s.netMargin * 100).toFixed(1)}%
                       </td>
-                      <td className="px-2 py-1 text-center">{lbl}</td>
+                      <td className="px-2 py-1 text-center"><LblIcon className={`mx-auto h-3.5 w-3.5 ${cls}`} /></td>
                     </tr>
                   );
                 })}
@@ -493,5 +825,72 @@ export function PartnerDiscount({
         </div>
       )}
     </div>
+  );
+}
+
+// ================================================================
+// Category icon: 報價類別 (e.g. "🛥 Island Tour" / "Island Tour") → lucide icon.
+// stripLeadingEmoji 把 DB 既有的開頭 emoji 去掉, 純文字顯示.
+// CategoryLabel 把 icon + 文字一起 render.
+// ================================================================
+const CATEGORY_ICONS: Record<string, LucideIcon> = {
+  "機票":          Plane,
+  "包車":          Truck,
+  "Island Tour":   Sailboat,
+  "陸地活動":      Trees,
+  "潛水":          Waves,
+  "遊艇":          Ship,
+  "雜費":          Coins,
+  "交通":          Bus,
+  "餐食":          UtensilsCrossed,
+  "Add-on":        Sparkles,
+  "PIG Island":    PiggyBank,
+  "假期/跨年加價": Calendar,
+};
+
+// 關鍵字啟發式 — 新類別自動對應到合適 lucide. 越靠前優先級越高.
+const KEYWORD_RULES: ReadonlyArray<readonly [RegExp, LucideIcon]> = [
+  [/(住宿|飯店|hotel|stay|床|房型)/i,                   HotelIcon],
+  [/(機票|航班|班機|航空|flight|✈)/i,                   Plane],
+  [/(包車|租車|私車|charter)/i,                          Truck],
+  [/(交通|接駁|拼車|巴士|公車|bus|transfer|shuttle)/i,   Bus],
+  [/(船|出海|island|sail|快艇|boat)/i,                   Sailboat],
+  [/(陸地|inland|登山|健行|爬山|hike|trek|land)/i,       Trees],
+  [/(潛水|scuba|dive|snorkel|浮潛|跳水)/i,               Waves],
+  [/(遊艇|yacht)/i,                                       Ship],
+  [/(餐|食|meal|dining|food|breakfast|lunch|dinner|早餐|午餐|晚餐)/i, UtensilsCrossed],
+  [/(蛋糕|甜點|cake|dessert)/i,                          Cake],
+  [/(酒|wine|cocktail)/i,                                Wine],
+  [/(雜費|手續|fee|charge|稅|tax|押金|證)/i,             Coins],
+  [/(豬|pig)/i,                                          PiggyBank],
+  [/(假期|跨年|holiday|christmas|new ?year|聖誕|過年)/i, Calendar],
+  [/(按摩|spa|massage|推拿)/i,                           Sparkles],
+  [/(禮物|gift|present|伴手禮)/i,                        Gift],
+  [/(攝影|相片|photo|相機|拍照)/i,                       Camera],
+  [/(門票|入場|ticket|park|景點)/i,                      Ticket],
+  [/(音樂|音響|演出|表演|music|show|concert)/i,          Music],
+  [/(蜜月|honeymoon|求婚|propose|love)/i,                Heart],
+];
+
+function stripLeadingEmoji(s: string): string {
+  return s.replace(/^[\p{Extended_Pictographic}\p{Emoji_Presentation}]+\s*/u, "").trim();
+}
+
+export function getCategoryIcon(cat: string): LucideIcon {
+  const clean = stripLeadingEmoji(cat);
+  if (CATEGORY_ICONS[clean]) return CATEGORY_ICONS[clean];
+  for (const [pattern, icon] of KEYWORD_RULES) {
+    if (pattern.test(clean)) return icon;
+  }
+  return Tag;
+}
+
+export function CategoryLabel({ cat, className }: { cat: string; className?: string }) {
+  const Icon = getCategoryIcon(cat);
+  return (
+    <span className={`inline-flex items-center gap-1.5 ${className ?? ""}`}>
+      <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      {stripLeadingEmoji(cat)}
+    </span>
   );
 }
