@@ -198,6 +198,12 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
     if (!form.transaction_code_id) {
       toast.error("Please select a transaction code"); return;
     }
+    if (modalType === "payment" && !form.reference_number?.trim()) {
+      toast.error("Payment Ref is required"); return;
+    }
+    if (modalType === "payment" && !form.payment_date) {
+      toast.error("Payment Date is required"); return;
+    }
     if (modalType === "payment" && form.reference_number?.includes("28553")) {
       toast.error("Reference No. cannot contain '28553'");
       return;
@@ -809,7 +815,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
               </div>
             )}
             <div className="space-y-1.5">
-              <Label>{modalType === "refund" ? "Refund Name" : "Reference No."}</Label>
+              <Label>{modalType === "refund" ? "Refund Name" : `Reference No.${modalType === "payment" ? " *" : ""}`}</Label>
               <Input value={form.reference_number} onChange={(e) => setForm((p) => ({ ...p, reference_number: e.target.value }))} placeholder={modalType === "refund" ? "Refund name" : "Check #, auth code, etc."} />
             </div>
             <div className="space-y-1.5">
@@ -818,7 +824,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
             </div>
             {(modalType === "payment" || modalType === "refund") && (
               <div className="space-y-1.5">
-                <Label>Payment Date</Label>
+                <Label>Payment Date{modalType === "payment" ? " *" : ""}</Label>
                 <DatePicker value={form.payment_date} onChange={(v) => setForm((p) => ({ ...p, payment_date: v }))} />
               </div>
             )}

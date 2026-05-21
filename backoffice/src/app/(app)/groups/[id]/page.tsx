@@ -99,7 +99,7 @@ export default function GroupDetailPage() {
   // Quick payment
   const [paymentTarget, setPaymentTarget] = useState<BookingSummary | null>(null);
   const [paymentTxCodes, setPaymentTxCodes] = useState<{ id: string; code: string; name: string }[]>([]);
-  const [paymentForm, setPaymentForm] = useState({ transaction_code_id: "", amount: "", reference_number: "", description: "" });
+  const [paymentForm, setPaymentForm] = useState({ transaction_code_id: "", amount: "", reference_number: "", description: "", payment_date: "" });
   const [paymentSaving, setPaymentSaving] = useState(false);
   const [paymentKey, setPaymentKey] = useState(0);
 
@@ -126,7 +126,7 @@ export default function GroupDetailPage() {
 
   function openQuickPayment(b: BookingSummary) {
     setPaymentTarget(b);
-    setPaymentForm({ transaction_code_id: "", amount: String(b.balance), reference_number: "", description: "" });
+    setPaymentForm({ transaction_code_id: "", amount: String(b.balance), reference_number: "", description: "", payment_date: new Date().toISOString().slice(0, 10) });
     setPaymentKey((k) => k + 1);
   }
 
@@ -135,6 +135,8 @@ export default function GroupDetailPage() {
     const amt = parseFloat(paymentForm.amount);
     if (!amt || amt <= 0) { toast.error("Invalid amount"); return; }
     if (!paymentForm.transaction_code_id) { toast.error("Please select payment method"); return; }
+    if (!paymentForm.reference_number?.trim()) { toast.error("Payment Ref is required"); return; }
+    if (!paymentForm.payment_date) { toast.error("Payment Date is required"); return; }
     // 有 confirm 權限 (admin / accountant) → 直接過帳;
     // 沒權限 (tour_guide / cs) → 寫 on_hold, 等會計到 booking 詳情按 Confirm
     const isConfirmer = can(role, "folio.confirm");
@@ -148,6 +150,7 @@ export default function GroupDetailPage() {
       transaction_code_id: paymentForm.transaction_code_id,
       reference_number: paymentForm.reference_number || null,
       description: paymentForm.description || null,
+      payment_date: paymentForm.payment_date || null,
     });
     if (error) toast.error(error.message);
     else {
@@ -688,11 +691,18 @@ export default function GroupDetailPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">Reference No.</label>
+                <label className="text-sm font-medium">Reference No. *</label>
                 <Input
                   value={paymentForm.reference_number}
                   onChange={(e) => setPaymentForm((p) => ({ ...p, reference_number: e.target.value }))}
                   placeholder="Check #, bank transfer ID, etc."
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">Payment Date *</label>
+                <DatePicker
+                  value={paymentForm.payment_date}
+                  onChange={(v) => setPaymentForm((p) => ({ ...p, payment_date: v }))}
                 />
               </div>
               <div className="space-y-1.5">
