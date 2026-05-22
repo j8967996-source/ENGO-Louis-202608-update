@@ -1,5 +1,5 @@
 const { messagingApi, validateSignature } = require("@line/bot-sdk");
-const { getAIReply } = require("../lib/ai-service");
+const { getAIReply, getAIReplyForImage } = require("../lib/ai-service");
 const {
   supabase,
   getUserStatus,
@@ -7,7 +7,12 @@ const {
   switchToHuman,
   switchToAI,
   saveMessage,
+  getRecentMessages,
+  saveKbCandidate,
 } = require("../lib/supabase");
+
+// 客人轉真人時，這些關鍵字屬於「流程觸發」而非知識缺口，不收集進 kb_candidates
+const FLOW_TRIGGER_KEYWORDS = ["我要預約", "我要報價"];
 
 // ============================================
 // LINE Config: 從 DB 讀取，帶快取
@@ -155,6 +160,56 @@ function fmtAttempts(attempts) {
 }
 
 /**
+ * 從 LINE 下載訊息附件（圖片/影片）的二進位內容
+ * 回傳 { base64, mimeType }
+ */
+async function fetchLineMessageContent(messageId, channelAccessToken) {
+  const res = await fetch(`https://api-data.line.me/v2/bot/message/${messageId}/content`, {
+    headers: { Authorization: `Bearer ${channelAccessToken}` },
+  });
+  if (!res.ok) {
+    throw new Error(`LINE content fetch failed: ${res.status}`);
+  }
+  const mimeType = res.headers.get("content-type") || "image/jpeg";
+  const buffer = Buffer.from(await res.arrayBuffer());
+  // Claude vision 上限 5MB（base64 編碼後體積會放大約 33%）
+  if (buffer.length > 5 * 1024 * 1024) {
+    throw new Error("IMAGE_TOO_LARGE");
+  }
+  return { base64: buffer.toString("base64"), mimeType };
+}
+
+/**
+ * 把 AI 回覆字串解析成 LINE messages 陣列
+ * 規則：
+ *   - AI 可在文字中夾 [IMG:https://...] 標記
+ *   - 拆出文字 + 圖片，組成多則 LINE 訊息（先文字後圖）
+ *   - LINE replyMessage 上限 5 則，超過會截掉
+ *   - 圖片需是 HTTPS，previewImageUrl = originalContentUrl（簡單做法）
+ */
+function buildLineMessages(reply) {
+  const imgPattern = /\[IMG:(https?:\/\/[^\]\s]+)\]/g;
+  const imageUrls = [];
+  let m;
+  while ((m = imgPattern.exec(reply)) !== null) imageUrls.push(m[1]);
+  const textPart = reply.replace(imgPattern, "").trim();
+
+  const messages = [];
+  if (textPart) messages.push({ type: "text", text: textPart });
+  for (const url of imageUrls) {
+    // 只接受 https 的 URL，LINE 不收 http
+    if (!url.startsWith("https://")) continue;
+    messages.push({ type: "image", originalContentUrl: url, previewImageUrl: url });
+  }
+
+  // 至少要有一則訊息；如果什麼都沒有（極端情況：reply 只含 [IMG:...] 但都不是 https），補一句 fallback
+  if (messages.length === 0) messages.push({ type: "text", text: reply || "（系統忙碌中，請稍後再試）" });
+
+  // LINE Reply API 上限 5 則
+  return messages.slice(0, 5);
+}
+
+/**
  * 取得客人的 LINE 顯示名稱
  */
 async function getDisplayName(client, userId) {
@@ -208,13 +263,16 @@ async function handleEvent(event, client) {
     return handleGroupEvent(event, client);
   }
 
-  if (event.type !== "message" || event.message.type !== "text") {
+  if (event.type !== "message") return null;
+  // 只處理文字與圖片，其他類型（貼圖/影片/音訊/地點/檔案）暫不處理
+  if (event.message.type !== "text" && event.message.type !== "image") {
     return null;
   }
 
   const handlerT0 = Date.now();
-  const userMessage = event.message.text.trim();
   const userId = event.source.userId;
+  const isImageMessage = event.message.type === "image";
+  const userMessage = isImageMessage ? "[圖片訊息]" : event.message.text.trim();
 
   console.log(`[${userId}] 收到: ${userMessage}`);
 
@@ -267,6 +325,23 @@ async function handleEvent(event, client) {
     await switchToHuman(userId);
     await saveMessage(userId, "user", userMessage);
 
+    // 收集 FAQ 候選：若觸發詞屬於知識缺口（非「我要預約/報價」等流程詞），
+    // 把客人「前一則訊息」記下來給後台審核加入 FAQ
+    const isFlowTrigger = FLOW_TRIGGER_KEYWORDS.some((kw) => userMessage.includes(kw));
+    if (!isFlowTrigger) {
+      const history = await getRecentMessages(userId, 5);
+      const lastUserMsg = [...history].reverse().find((m) => m.role === "user");
+      if (lastUserMsg) {
+        const ctx = history.slice(-5).map((m) => `${m.role === "user" ? "客" : "AI"}: ${m.content}`).join("\n");
+        await saveKbCandidate({
+          rawQuestion: lastUserMsg.content,
+          triggerType: "human_handoff",
+          lineUserId: userId,
+          context: ctx,
+        });
+      }
+    }
+
     // 推播通知到客服群組
     const { notifyGroupId } = await getKeywords();
     if (notifyGroupId) {
@@ -311,7 +386,16 @@ async function handleEvent(event, client) {
   // AI 回覆
   const aiCallT0 = Date.now();
   try {
-    const { reply, skip, aiLatencyMs, modelUsed, attempts } = await getAIReply(userId, userMessage);
+    let result;
+    if (isImageMessage) {
+      // 下載 LINE 圖片 → 餵給 Claude vision
+      const config = await getLineConfig();
+      const { base64, mimeType } = await fetchLineMessageContent(event.message.id, config.channelAccessToken);
+      result = await getAIReplyForImage(userId, base64, mimeType);
+    } else {
+      result = await getAIReply(userId, userMessage);
+    }
+    const { reply, skip, aiLatencyMs, modelUsed, attempts } = result;
     const totalMs = Date.now() - handlerT0;
 
     if (skip) {
@@ -320,10 +404,11 @@ async function handleEvent(event, client) {
     }
 
     // 嘗試 reply；若 replyToken 過期或失敗，改用 push 兜底
+    // buildLineMessages 會解析 [IMG:url] 標記拆成「文字 + 圖片」多則訊息
     try {
       await client.replyMessage({
         replyToken: event.replyToken,
-        messages: [{ type: "text", text: reply }],
+        messages: buildLineMessages(reply),
       });
       console.log(`[OK] user=${userId} total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed} attempts=${attempts?.length || 1}`);
 
@@ -338,7 +423,7 @@ async function handleEvent(event, client) {
       try {
         await client.pushMessage({
           to: userId,
-          messages: [{ type: "text", text: reply }],
+          messages: buildLineMessages(reply),
         });
         await notifyFailure(client, notifyGroupId, "⚠️ replyToken 失效，已改用 push 補送", [
           `客人：${displayName} (${userId.slice(0, 8)}…)`,
@@ -363,9 +448,17 @@ async function handleEvent(event, client) {
     const attempts = err.attempts || [];
     console.error(`[AI Fail] user=${userId} total=${totalMs}ms ai=${aiMs}ms err=${err.message}`);
 
+    // IMAGE_TOO_LARGE 屬於預期錯誤，不推群組
+    if (err.message === "IMAGE_TOO_LARGE") {
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: "text", text: "這張圖片太大了 📸 請壓縮到 5MB 以內再傳給我喔～" }],
+      }).catch(() => {});
+    }
+
     // 推播失敗事件給客服群組（含時間明細，協助判斷 Vercel vs LLM）
     const displayName = await getDisplayName(client, userId).catch(() => "未知客人");
-    await notifyFailure(client, notifyGroupId, "🚨 AI 漏訊息（全部模型失敗）", [
+    await notifyFailure(client, notifyGroupId, isImageMessage ? "🚨 AI 看圖失敗" : "🚨 AI 漏訊息（全部模型失敗）", [
       `客人：${displayName} (${userId.slice(0, 8)}…)`,
       `訊息：「${userMessage.slice(0, 80)}」`,
       `total=${totalMs}ms（webhook 進入到失敗）`,

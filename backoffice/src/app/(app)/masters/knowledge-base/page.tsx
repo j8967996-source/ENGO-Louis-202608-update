@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
-import { Trash2, Pencil, Save, GripVertical } from "lucide-react";
+import { useEffect, useState, useCallback, Fragment } from "react";
+import { Trash2, Pencil, Save, GripVertical, Check, X as XIcon } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,8 +43,19 @@ interface KBArticle {
   question: string;
   answer: string;
   keywords: string[];
+  images: string[];
   sort_order: number;
   active: boolean;
+}
+
+interface KBCandidate {
+  id: string;
+  raw_question: string;
+  context: string | null;
+  trigger_type: "low_confidence" | "human_handoff";
+  line_user_id: string | null;
+  status: "pending" | "approved" | "dismissed";
+  created_at: string;
 }
 
 const CATEGORIES = [
@@ -88,12 +99,27 @@ export default function KnowledgeBasePage() {
   const [deleting, setDeleting] = useState(false);
   const [filterCategory, setFilterCategory] = useState("all");
 
+  // --- FAQ Candidates (AI 答不出來 / 客人轉真人時自動收集的候選）---
+  const [candidates, setCandidates] = useState<KBCandidate[]>([]);
+  const [expandedCandidateId, setExpandedCandidateId] = useState<string | null>(null);
+  // 紀錄正在審核哪一筆候選 → 在 dialog 儲存成功後一併把該 candidate 標記為 approved
+  const [approvingCandidateId, setApprovingCandidateId] = useState<string | null>(null);
+
+  // --- FAQ 圖片上傳 ---
+  const [uploadingImage, setUploadingImage] = useState(false);
+
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [settingsRes, articlesRes, aiConfigRes] = await Promise.all([
+    const [settingsRes, articlesRes, aiConfigRes, candidatesRes] = await Promise.all([
       supabase.from("kb_settings").select("*").limit(1).single(),
       supabase.from("kb_articles").select("*").order("sort_order", { ascending: true }),
       supabase.from("ai_config").select("id, human_keywords, ai_resume_keywords, skip_exact_keywords, notify_group_id").limit(1).single(),
+      supabase
+        .from("kb_candidates")
+        .select("*")
+        .eq("status", "pending")
+        .order("created_at", { ascending: false })
+        .limit(100),
     ]);
     if (settingsRes.data) {
       setSettings(settingsRes.data as KBSettings);
@@ -113,6 +139,7 @@ export default function KnowledgeBasePage() {
       setSkipKwOriginal(sk);
     }
     setArticles((articlesRes.data as KBArticle[]) || []);
+    setCandidates((candidatesRes.data as KBCandidate[]) || []);
     setLoading(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -175,11 +202,13 @@ export default function KnowledgeBasePage() {
 
   // --- Article handlers ---
   function openNewArticle() {
+    setApprovingCandidateId(null);
     setEditing({
       category: "general",
       question: "",
       answer: "",
       keywords: [],
+      images: [],
       sort_order: articles.length + 1,
       active: true,
     });
@@ -187,7 +216,71 @@ export default function KnowledgeBasePage() {
     setDialogOpen(true);
   }
 
+  // 從候選打開「新增 FAQ」對話框，預填客人原話為 Question
+  function openApproveCandidate(c: KBCandidate) {
+    setApprovingCandidateId(c.id);
+    setEditing({
+      category: "general",
+      question: c.raw_question,
+      answer: "",
+      keywords: [],
+      images: [],
+      sort_order: articles.length + 1,
+      active: true,
+    });
+    setKeywordsInput("");
+    setDialogOpen(true);
+  }
+
+  async function handleImageUpload(file: File) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("請選擇圖片檔");
+      return;
+    }
+    // 限制 5MB，避免 LINE 圖片過大
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("圖片不能超過 5MB");
+      return;
+    }
+    setUploadingImage(true);
+    try {
+      const ext = file.name.split(".").pop() || "jpg";
+      const path = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const { error: uploadError } = await supabase.storage
+        .from("faq-images")
+        .upload(path, file, { cacheControl: "31536000", upsert: false });
+      if (uploadError) throw uploadError;
+      const { data: urlData } = supabase.storage.from("faq-images").getPublicUrl(path);
+      setEditing((prev) => (prev ? { ...prev, images: [...(prev.images || []), urlData.publicUrl] } : prev));
+      toast.success("圖片已上傳");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "上傳失敗";
+      toast.error(msg);
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
+  function handleRemoveImage(url: string) {
+    setEditing((prev) => (prev ? { ...prev, images: (prev.images || []).filter((u) => u !== url) } : prev));
+  }
+
+  async function handleDismissCandidate(c: KBCandidate) {
+    const { error } = await supabase
+      .from("kb_candidates")
+      .update({ status: "dismissed", reviewed_at: new Date().toISOString() })
+      .eq("id", c.id);
+    if (error) {
+      toast.error(error.message);
+    } else {
+      toast.success("已駁回");
+      fetchData();
+    }
+  }
+
   function openEditArticle(row: KBArticle) {
+    setApprovingCandidateId(null);
     setEditing({ ...row });
     setKeywordsInput((row.keywords || []).join(", "));
     setDialogOpen(true);
@@ -221,6 +314,14 @@ export default function KnowledgeBasePage() {
     if (error) {
       toast.error(error.message);
     } else {
+      // 若是從候選審核流程進來的，順手把候選標記為 approved
+      if (approvingCandidateId) {
+        await supabase
+          .from("kb_candidates")
+          .update({ status: "approved", reviewed_at: new Date().toISOString() })
+          .eq("id", approvingCandidateId);
+        setApprovingCandidateId(null);
+      }
       toast.success(id ? "Updated" : "Created");
       setDialogOpen(false);
       setEditing(null);
@@ -398,6 +499,103 @@ export default function KnowledgeBasePage() {
         </div>
       </div>
 
+      {/* ===== FAQ Candidates Section (待審核) ===== */}
+      {candidates.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/30 p-5 shadow-sm shadow-black/[0.03]">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-[#111827]">
+                FAQ Candidates
+                <Badge variant="default" className="ml-2 bg-amber-500 text-white">{candidates.length}</Badge>
+              </h2>
+              <p className="text-xs text-[#6b7280]">
+                AI 答不出來 / 客人轉真人時自動收集的候選問題，審核通過會加入 FAQ Articles。
+              </p>
+            </div>
+          </div>
+          <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-[110px]">類型</TableHead>
+                  <TableHead>客人原話</TableHead>
+                  <TableHead className="w-[110px]">時間</TableHead>
+                  <TableHead className="w-[140px] text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {candidates.map((c) => (
+                  <Fragment key={c.id}>
+                    <TableRow className="hover:bg-amber-50/50">
+                      <TableCell>
+                        <Badge
+                          variant="outline"
+                          className={
+                            c.trigger_type === "human_handoff"
+                              ? "border-red-200 bg-red-50 text-red-700"
+                              : "border-blue-200 bg-blue-50 text-blue-700"
+                          }
+                        >
+                          {c.trigger_type === "human_handoff" ? "轉真人" : "AI 不確定"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="max-w-[400px]">
+                        <div className="text-sm font-medium text-[#111827]">{c.raw_question}</div>
+                        {c.context && (
+                          <button
+                            className="mt-1 text-[10px] text-[#74a2b4] hover:text-[#5d8a9c]"
+                            onClick={() => setExpandedCandidateId(expandedCandidateId === c.id ? null : c.id)}
+                          >
+                            {expandedCandidateId === c.id ? "收合上下文" : "查看上下文"}
+                          </button>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <span className="text-xs text-[#6b7280]">
+                          {new Date(c.created_at).toLocaleString("zh-TW", {
+                            month: "numeric",
+                            day: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            size="sm"
+                            className="gap-1 bg-green-600 hover:bg-green-700"
+                            onClick={() => openApproveCandidate(c)}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            加入 FAQ
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-red-500 hover:bg-red-50 hover:text-red-700"
+                            onClick={() => handleDismissCandidate(c)}
+                          >
+                            <XIcon className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                    {expandedCandidateId === c.id && c.context && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="bg-[#f9fafb] p-3">
+                          <pre className="whitespace-pre-wrap text-xs text-[#374151] font-mono">{c.context}</pre>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
+
       {/* ===== FAQ Articles Section ===== */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -569,6 +767,39 @@ export default function KnowledgeBasePage() {
                   onChange={(e) => setKeywordsInput(e.target.value)}
                 />
                 <p className="text-xs text-[#9ca3af]">用於快速比對使用者訊息，多個關鍵字用逗號分隔</p>
+              </div>
+              <div className="space-y-2">
+                <Label>圖片附件 <span className="text-xs font-normal text-[#9ca3af]">（AI 回答此題時會一併傳給客人）</span></Label>
+                <div className="flex flex-wrap gap-2">
+                  {(editing.images || []).map((url) => (
+                    <div key={url} className="relative h-20 w-20 overflow-hidden rounded-lg border border-[#e5e7eb]">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={url} alt="" className="h-full w-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveImage(url)}
+                        className="absolute right-0.5 top-0.5 rounded-full bg-black/60 p-0.5 text-white hover:bg-black/80"
+                      >
+                        <XIcon className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                  <label className="flex h-20 w-20 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-[#d1d5db] text-xs text-[#6b7280] hover:border-[#74a2b4] hover:text-[#74a2b4]">
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={uploadingImage}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleImageUpload(f);
+                        e.target.value = "";
+                      }}
+                    />
+                    {uploadingImage ? "上傳中..." : "+ 上傳"}
+                  </label>
+                </div>
+                <p className="text-xs text-[#9ca3af]">支援 JPG / PNG，單張上限 5MB</p>
               </div>
             </div>
           )}

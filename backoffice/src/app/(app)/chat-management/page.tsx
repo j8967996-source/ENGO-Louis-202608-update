@@ -50,6 +50,8 @@ export default function ChatManagementPage() {
   const [loading, setLoading] = useState(true);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState("Staff");
+  // 本月 token 總用量（含所有用戶，不只最近 7 天活躍的）
+  const [monthStats, setMonthStats] = useState<{ totalTokens: number; userCount: number }>({ totalTokens: 0, userCount: 0 });
 
   // Notes panel
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -136,6 +138,17 @@ export default function ChatManagementPage() {
 
     setUsers(merged);
     setLoading(false);
+
+    // 抓本月 token 總用量（只算 tokens_reset_at 在本月內的 row，避免舊資料污染）
+    const monthStart = new Date();
+    monthStart.setDate(1);
+    monthStart.setHours(0, 0, 0, 0);
+    const { data: monthlyStatuses } = await supabase
+      .from("user_status")
+      .select("tokens_used, tokens_reset_at")
+      .gte("tokens_reset_at", monthStart.toISOString());
+    const totalTokens = (monthlyStatuses || []).reduce((sum, s) => sum + (s.tokens_used || 0), 0);
+    setMonthStats({ totalTokens, userCount: monthlyStatuses?.length || 0 });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -261,6 +274,15 @@ export default function ChatManagementPage() {
     return user.display_name || user.line_user_id.slice(0, 10) + "...";
   }
 
+  function formatTokens(n: number) {
+    if (n >= 10000) return `${(n / 10000).toFixed(1)}萬`;
+    return n.toLocaleString("zh-TW");
+  }
+  // Claude Sonnet 約 $3/M input tokens, $15/M output tokens；我們沒拆 input/output，用 $6/M 折衷
+  function estimateUsd(tokens: number) {
+    return (tokens * 6) / 1_000_000;
+  }
+
   const humanCount = users.filter((u) => u.status === "human").length;
 
   return (
@@ -282,6 +304,22 @@ export default function ChatManagementPage() {
           </div>
         </div>
 
+        {/* 本月 AI 用量總覽 */}
+        <div className="mb-4 grid grid-cols-3 gap-2">
+          <div className="rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 shadow-sm">
+            <div className="text-[10px] text-[#9ca3af]">本月活躍用戶</div>
+            <div className="text-lg font-semibold text-[#111827]">{monthStats.userCount}</div>
+          </div>
+          <div className="rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 shadow-sm">
+            <div className="text-[10px] text-[#9ca3af]">本月 Token 用量</div>
+            <div className="text-lg font-semibold text-[#111827]">{formatTokens(monthStats.totalTokens)}</div>
+          </div>
+          <div className="rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 shadow-sm">
+            <div className="text-[10px] text-[#9ca3af]">預估成本（粗估）</div>
+            <div className="text-lg font-semibold text-[#111827]">${estimateUsd(monthStats.totalTokens).toFixed(2)} USD</div>
+          </div>
+        </div>
+
         <div className="flex-1 overflow-y-auto rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
           <Table>
             <TableHeader>
@@ -290,6 +328,7 @@ export default function ChatManagementPage() {
                 <TableHead>客人</TableHead>
                 <TableHead>訂單</TableHead>
                 <TableHead>最後訊息</TableHead>
+                <TableHead className="w-[80px] text-right">Token</TableHead>
                 <TableHead className="w-[100px]">時間</TableHead>
                 <TableHead className="w-[100px]">操作</TableHead>
               </TableRow>
@@ -297,11 +336,11 @@ export default function ChatManagementPage() {
             <TableBody>
               {loading ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-center text-muted-foreground">Loading...</TableCell>
+                  <TableCell colSpan={7} className="text-center text-muted-foreground">Loading...</TableCell>
                 </TableRow>
               ) : users.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-center text-muted-foreground">最近 7 天沒有對話紀錄</TableCell>
+                  <TableCell colSpan={7} className="text-center text-muted-foreground">最近 7 天沒有對話紀錄</TableCell>
                 </TableRow>
               ) : (
                 users.map((user) => (
@@ -344,6 +383,9 @@ export default function ChatManagementPage() {
                         <span className="text-[10px] text-[#9ca3af]">{user.last_role === "assistant" ? "Bot:" : "客人:"}</span>
                         <span className="text-sm text-[#374151]">{truncate(user.last_message, 40)}</span>
                       </div>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <span className="text-xs font-mono text-[#6b7280]">{formatTokens(user.tokens_used)}</span>
                     </TableCell>
                     <TableCell><span className="text-xs text-[#6b7280]">{formatTime(user.last_message_at)}</span></TableCell>
                     <TableCell>
