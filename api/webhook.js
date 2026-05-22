@@ -112,8 +112,9 @@ async function notifyStaffGroup(client, groupId, customerName, triggerMessage) {
 
 /**
  * 判斷現在是否為非營業時間
- * 規則：週末整天 / 平日 21:00 後 / 平日 09:00 前
+ * 規則：週末整天 / 平日 21:00 後 / 平日 11:00 前
  * 時區固定 Asia/Taipei
+ * 註：國定假日尚未自動判斷，需要另外建假日清單
  */
 function isOffHours() {
   const parts = Object.fromEntries(
@@ -126,7 +127,7 @@ function isOffHours() {
   );
   const hour = parseInt(parts.hour, 10);
   const isWeekend = parts.weekday.includes("六") || parts.weekday.includes("日");
-  return isWeekend || hour >= 21 || hour < 9;
+  return isWeekend || hour >= 21 || hour < 11;
 }
 
 /**
