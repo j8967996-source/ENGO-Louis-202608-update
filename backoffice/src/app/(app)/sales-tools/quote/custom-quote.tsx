@@ -8,7 +8,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
-import { ChevronDown, Copy, Trash2, AlertTriangle } from "lucide-react";
+import { ChevronDown, Copy, Trash2, AlertTriangle, ImageDown } from "lucide-react";
 import {
   getCustomQuote, isPeak, getEffectivePrice, getTG, calcCost,
   calcPartnerScenariosForCustom, SEASON_MARGIN, DEFAULTS, opexPerPaxTWD,
@@ -36,8 +36,16 @@ export function CustomQuote({ admin }: { admin: boolean }) {
   const [openCats, setOpenCats] = useState<Record<string, boolean>>({});
   const [exportOpen, setExportOpen] = useState(false);
   const [exportText, setExportText] = useState("");
-  // 最終報價金額 (客服手動填; null = 沒填 → 用建議售價匯出)
+  // 最終報價金額 (客服手動填; null = 沒填 → 用建議售價匯出).
+  // finalPrice 是「使用者輸入的數字」, 幣別由 finalPriceCurrency 決定;
+  // finalPriceTWD 是統一換算後的 TWD 等值, 用來算毛利/最低能報比對.
   const [finalPrice, setFinalPrice] = useState<number | null>(null);
+  const [finalPriceCurrency, setFinalPriceCurrency] = useState<"TWD" | "PHP">("TWD");
+  const finalPriceTWD = finalPrice == null
+    ? null
+    : finalPriceCurrency === "PHP" ? finalPrice * DEFAULTS.rate : finalPrice;
+  // 統一 TWD → PHP 轉換 (顯示用)
+  const toPhp = (twd: number) => Math.round(twd / DEFAULTS.rate);
   const [partnerDiscount, setPartnerDiscount] = usePartnerDiscount();
 
   // 動態住宿項目 (從 hotel_room_types 主檔生, 含 Cloudbeds 即時價).
@@ -248,15 +256,43 @@ export function CustomQuote({ admin }: { admin: boolean }) {
     lines.push("  ・ 蛙鞋租借");
     lines.push("");
     lines.push("──────────────────────────────");
-    const exportPrice = finalPrice != null && finalPrice > 0 ? finalPrice : result.suggested;
+    const exportPrice = finalPriceTWD != null && finalPriceTWD > 0 ? finalPriceTWD : result.suggested;
     const deposit = Math.round(exportPrice * pax * 0.5);
-    lines.push(`每人報價　NT$ ${exportPrice.toLocaleString()}`);
-    lines.push(`整團報價　NT$ ${(exportPrice * pax).toLocaleString()}`);
+    lines.push(`每人報價　NT$ ${Math.round(exportPrice).toLocaleString()}　/　₱ ${toPhp(exportPrice).toLocaleString()}`);
+    lines.push(`整團報價　NT$ ${Math.round(exportPrice * pax).toLocaleString()}　/　₱ ${toPhp(exportPrice * pax).toLocaleString()}`);
     lines.push(`訂　　金　NT$ ${deposit.toLocaleString()}（整團 50%）`);
     lines.push("──────────────────────────────");
 
     setExportText(lines.join("\n"));
     setExportOpen(true);
+  }
+
+  // 開新分頁預覽 PNG 報價單 (照 /api/invoice 的做法 — 後端回完整 HTML page 含下載按鈕).
+  function openPngPreview(lang: "zh" | "en") {
+    if (!hasAnyItem) return;
+    const customer = (typeof window !== "undefined" ? window.prompt(lang === "en" ? "Customer Name (To:)" : "客戶姓名 (To:)", "") : "") ?? "";
+    if (customer === null) return; // 按取消就不開
+    const exportPrice = finalPriceTWD != null && finalPriceTWD > 0 ? finalPriceTWD : result.suggested;
+    const perPax = Math.round(exportPrice);
+    const totalTWD = Math.round(exportPrice * pax);
+    const start = checkInDate || new Date().toISOString().slice(0, 10);
+    const endDate = new Date(new Date(start).getTime() + Math.max(0, tgDays - 1) * 86400000);
+    const end = endDate.toISOString().slice(0, 10);
+    const itemName = selectedTour
+      ? `${selectedTour.code} · ${selectedTour.name}`
+      : (lang === "en" ? "El Nido Custom Tour" : "El Nido 客製行程");
+    const params = new URLSearchParams({
+      lang,
+      total: String(totalTWD),
+      customer: customer.trim(),
+      travel_start: start,
+      travel_end: end,
+      item_name: itemName,
+      item_price: String(perPax),
+      item_qty: String(pax),
+      item_amount: String(totalTWD),
+    });
+    window.open(`/api/quotation-png?${params.toString()}`, "_blank");
   }
 
   return (
@@ -560,6 +596,7 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                   <div className="text-2xl font-extrabold tracking-tight text-emerald-800">
                     NT$ {presetSnapshot.priceTWD.toLocaleString()}
                   </div>
+                  <div className="text-xs text-emerald-700">≈ ₱ {toPhp(presetSnapshot.priceTWD).toLocaleString()}</div>
                 </div>
                 <div className="text-xs leading-relaxed text-emerald-900">
                   <div>以此價成交：</div>
@@ -582,7 +619,8 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                 <div className="my-1 text-4xl font-extrabold tracking-tight text-[#0e7490]">
                   NT$ {result.suggested.toLocaleString()}
                 </div>
-                <div className="text-xs text-muted-foreground">
+                <div className="text-xs text-[#0e7490]/80">≈ ₱ {toPhp(result.suggested).toLocaleString()}</div>
+                <div className="mt-0.5 text-xs text-muted-foreground">
                   整團 NT$ {(result.suggested * pax).toLocaleString()} · {pax} 人 ·{" "}
                   {presetTargetMargin != null
                     ? `對齊套餐 ${Math.round(result.targetMargin * 100)}% 目標毛利`
@@ -599,7 +637,8 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                 <div className="my-1 text-4xl font-extrabold tracking-tight text-amber-700">
                   NT$ {result.minPrice.toLocaleString()}
                 </div>
-                <div className="flex items-center justify-center gap-1 text-xs text-amber-800">
+                <div className="text-xs text-amber-700/80">≈ ₱ {toPhp(result.minPrice).toLocaleString()}</div>
+                <div className="mt-0.5 flex items-center justify-center gap-1 text-xs text-amber-800">
                   <AlertTriangle className="h-3 w-3" />
                   低於此會虧錢，請先請示主管
                 </div>
@@ -618,7 +657,31 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                   <div className="text-[10px] text-muted-foreground">給客戶看的最後價；空白就用建議售價</div>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-semibold text-[#6b46c1]">NT$</span>
+                  {/* 幣別切換: TWD / PHP */}
+                  <div className="flex overflow-hidden rounded-md border border-[#6b46c1]/40 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (finalPriceCurrency === "PHP" && finalPrice != null) {
+                          // PHP → TWD: 把目前 PHP 值換算成 TWD
+                          setFinalPrice(Math.round(finalPrice * DEFAULTS.rate));
+                        }
+                        setFinalPriceCurrency("TWD");
+                      }}
+                      className={`px-2 py-1 ${finalPriceCurrency === "TWD" ? "bg-[#6b46c1] text-white" : "bg-white text-[#6b46c1]"}`}
+                    >NT$</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (finalPriceCurrency === "TWD" && finalPrice != null) {
+                          // TWD → PHP: 把目前 TWD 值換算成 PHP
+                          setFinalPrice(Math.round(finalPrice / DEFAULTS.rate));
+                        }
+                        setFinalPriceCurrency("PHP");
+                      }}
+                      className={`px-2 py-1 ${finalPriceCurrency === "PHP" ? "bg-[#6b46c1] text-white" : "bg-white text-[#6b46c1]"}`}
+                    >₱</button>
+                  </div>
                   <NumberInput
                     min={0}
                     value={finalPrice ?? 0}
@@ -629,7 +692,7 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setFinalPrice(result.suggested)}
+                    onClick={() => setFinalPrice(finalPriceCurrency === "PHP" ? toPhp(result.suggested) : result.suggested)}
                     className="h-8 px-2 text-[10px]"
                   >
                     用建議價
@@ -647,15 +710,20 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                   )}
                 </div>
               </div>
-              {finalPrice != null && finalPrice > 0 && (
+              {finalPriceTWD != null && finalPriceTWD > 0 && (
                 <div className="text-xs leading-relaxed text-[#5b21b6]">
-                  <div>整團 NT$ {(finalPrice * pax).toLocaleString()}</div>
                   <div>
-                    此價毛利率 <span className="font-bold">{(((finalPrice - result.cost.totalTWD) / finalPrice) * 100).toFixed(1)}%</span>
-                    {" · "}
-                    淨利率 <span className="font-bold">{(((finalPrice - result.cost.totalTWD - result.opexPP) / finalPrice) * 100).toFixed(1)}%</span>
+                    每人 NT$ {Math.round(finalPriceTWD).toLocaleString()} / ₱ {toPhp(finalPriceTWD).toLocaleString()}
                   </div>
-                  {finalPrice < result.minPrice && (
+                  <div>
+                    整團 NT$ {Math.round(finalPriceTWD * pax).toLocaleString()} / ₱ {toPhp(finalPriceTWD * pax).toLocaleString()}
+                  </div>
+                  <div>
+                    此價毛利率 <span className="font-bold">{(((finalPriceTWD - result.cost.totalTWD) / finalPriceTWD) * 100).toFixed(1)}%</span>
+                    {" · "}
+                    淨利率 <span className="font-bold">{(((finalPriceTWD - result.cost.totalTWD - result.opexPP) / finalPriceTWD) * 100).toFixed(1)}%</span>
+                  </div>
+                  {finalPriceTWD < result.minPrice && (
                     <div className="text-red-600 font-semibold flex items-center gap-1 mt-0.5">
                       <AlertTriangle className="h-3 w-3" />
                       低於最低能報 NT$ {result.minPrice.toLocaleString()}, 會虧錢!
@@ -689,7 +757,15 @@ export function CustomQuote({ admin }: { admin: boolean }) {
             </>
           )}
 
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => openPngPreview("zh")} variant="outline">
+              <ImageDown className="mr-1.5 h-4 w-4" />
+              PNG (中文)
+            </Button>
+            <Button onClick={() => openPngPreview("en")} variant="outline">
+              <ImageDown className="mr-1.5 h-4 w-4" />
+              PNG (English)
+            </Button>
             <Button onClick={handleCopy} className="bg-[#74a2b4] hover:bg-[#5e8a9c]">
               <Copy className="mr-1.5 h-4 w-4" />
               複製報價單給客人

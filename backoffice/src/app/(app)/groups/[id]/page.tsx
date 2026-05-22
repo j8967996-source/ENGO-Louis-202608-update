@@ -34,6 +34,7 @@ interface GroupData {
   end_date: string;
   tour_type_id: string;
   notes: string | null;
+  max_guests: number | null;
   tour_types: { id: string; code: string; name: string } | null;
   group_guides: { id: string; guide_id: string; role: string; guides: { id: string; name: string; calendar_color: string } }[];
   updated_at?: string | null;
@@ -99,13 +100,13 @@ export default function GroupDetailPage() {
   // Quick payment
   const [paymentTarget, setPaymentTarget] = useState<BookingSummary | null>(null);
   const [paymentTxCodes, setPaymentTxCodes] = useState<{ id: string; code: string; name: string }[]>([]);
-  const [paymentForm, setPaymentForm] = useState({ transaction_code_id: "", amount: "", reference_number: "", description: "" });
+  const [paymentForm, setPaymentForm] = useState({ transaction_code_id: "", amount: "", reference_number: "", description: "", payment_date: "" });
   const [paymentSaving, setPaymentSaving] = useState(false);
   const [paymentKey, setPaymentKey] = useState(0);
 
   const [optionsLoaded, setOptionsLoaded] = useState(false);
   const [form, setForm] = useState({
-    start_date: "", end_date: "", tour_type_id: "", notes: "",
+    start_date: "", end_date: "", tour_type_id: "", notes: "", max_guests: "" as string,
   });
   const [selectedGuides, setSelectedGuides] = useState<string[]>([]);
   const [selectedHelpers, setSelectedHelpers] = useState<string[]>([]);
@@ -126,7 +127,7 @@ export default function GroupDetailPage() {
 
   function openQuickPayment(b: BookingSummary) {
     setPaymentTarget(b);
-    setPaymentForm({ transaction_code_id: "", amount: String(b.balance), reference_number: "", description: "" });
+    setPaymentForm({ transaction_code_id: "", amount: String(b.balance), reference_number: "", description: "", payment_date: new Date().toISOString().slice(0, 10) });
     setPaymentKey((k) => k + 1);
   }
 
@@ -135,6 +136,8 @@ export default function GroupDetailPage() {
     const amt = parseFloat(paymentForm.amount);
     if (!amt || amt <= 0) { toast.error("Invalid amount"); return; }
     if (!paymentForm.transaction_code_id) { toast.error("Please select payment method"); return; }
+    if (!paymentForm.reference_number?.trim()) { toast.error("Payment Ref is required"); return; }
+    if (!paymentForm.payment_date) { toast.error("Payment Date is required"); return; }
     // 有 confirm 權限 (admin / accountant) → 直接過帳;
     // 沒權限 (tour_guide / cs) → 寫 on_hold, 等會計到 booking 詳情按 Confirm
     const isConfirmer = can(role, "folio.confirm");
@@ -148,6 +151,7 @@ export default function GroupDetailPage() {
       transaction_code_id: paymentForm.transaction_code_id,
       reference_number: paymentForm.reference_number || null,
       description: paymentForm.description || null,
+      payment_date: paymentForm.payment_date || null,
     });
     if (error) toast.error(error.message);
     else {
@@ -168,7 +172,13 @@ export default function GroupDetailPage() {
     if (error) { toast.error("Group not found"); setLoading(false); return; }
     const g = data as unknown as GroupData;
     setGroup(g);
-    setForm({ start_date: g.start_date, end_date: g.end_date, tour_type_id: g.tour_type_id, notes: g.notes || "" });
+    setForm({
+      start_date: g.start_date,
+      end_date: g.end_date,
+      tour_type_id: g.tour_type_id,
+      notes: g.notes || "",
+      max_guests: g.max_guests != null ? String(g.max_guests) : "",
+    });
     setSelectedGuides(g.group_guides?.filter((gg) => gg.role === "guide").map((gg) => gg.guide_id) || []);
     setSelectedHelpers(g.group_guides?.filter((gg) => gg.role === "helper").map((gg) => gg.guide_id) || []);
     setLoading(false);
@@ -290,11 +300,16 @@ export default function GroupDetailPage() {
     setSaving(true);
 
     // created_by/updated_by 改由 DB trigger 用 auth.uid() 自動填 (audit-fields migration)
+    const maxGuestsNum = form.max_guests.trim() === "" ? null : parseInt(form.max_guests, 10);
+    if (maxGuestsNum != null && (isNaN(maxGuestsNum) || maxGuestsNum < 1)) {
+      toast.error("Max Guests 必須是正整數，或留空表示無上限"); setSaving(false); return;
+    }
     const payload = {
       start_date: form.start_date,
       end_date: form.end_date,
       tour_type_id: form.tour_type_id,
       notes: form.notes || null,
+      max_guests: maxGuestsNum,
     };
     let groupId = group?.id;
 
@@ -414,6 +429,16 @@ export default function GroupDetailPage() {
                 {tourTypes.map((t) => (<SelectItem key={t.id} value={t.id}>{t.code} - {t.name}</SelectItem>))}
               </SelectContent>
             </Select>
+          </div>
+          <div className="space-y-1.5 w-40">
+            <Label className="text-xs font-medium text-[#6b7280]">Max Guests <span className="font-normal text-[#9ca3af]">（留空 = 無上限）</span></Label>
+            <Input
+              type="number"
+              min={1}
+              value={form.max_guests}
+              onChange={(e) => setForm((p) => ({ ...p, max_guests: e.target.value }))}
+              placeholder="e.g. 12"
+            />
           </div>
           <div className="space-y-1.5">
             <Label className="text-xs font-medium text-[#6b7280]">Guides</Label>
@@ -688,11 +713,18 @@ export default function GroupDetailPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">Reference No.</label>
+                <label className="text-sm font-medium">Reference No. *</label>
                 <Input
                   value={paymentForm.reference_number}
                   onChange={(e) => setPaymentForm((p) => ({ ...p, reference_number: e.target.value }))}
                   placeholder="Check #, bank transfer ID, etc."
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium">Payment Date *</label>
+                <DatePicker
+                  value={paymentForm.payment_date}
+                  onChange={(v) => setPaymentForm((p) => ({ ...p, payment_date: v }))}
                 />
               </div>
               <div className="space-y-1.5">
