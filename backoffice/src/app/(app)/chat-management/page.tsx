@@ -139,16 +139,15 @@ export default function ChatManagementPage() {
     setUsers(merged);
     setLoading(false);
 
-    // 抓本月 token 總用量（只算 tokens_reset_at 在本月內的 row，避免舊資料污染）
-    const monthStart = new Date();
-    monthStart.setDate(1);
-    monthStart.setHours(0, 0, 0, 0);
-    const { data: monthlyStatuses } = await supabase
+    // 抓今日 token 總用量（token 為每日重置，tokens_reset_at 在今天的就是今日活躍用戶）
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const { data: dailyStatuses } = await supabase
       .from("user_status")
       .select("tokens_used, tokens_reset_at")
-      .gte("tokens_reset_at", monthStart.toISOString());
-    const totalTokens = (monthlyStatuses || []).reduce((sum, s) => sum + (s.tokens_used || 0), 0);
-    setMonthStats({ totalTokens, userCount: monthlyStatuses?.length || 0 });
+      .gte("tokens_reset_at", todayStart.toISOString());
+    const totalTokens = (dailyStatuses || []).reduce((sum, s) => sum + (s.tokens_used || 0), 0);
+    setMonthStats({ totalTokens, userCount: dailyStatuses?.length || 0 });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -304,18 +303,18 @@ export default function ChatManagementPage() {
           </div>
         </div>
 
-        {/* 本月 AI 用量總覽 */}
+        {/* 今日 AI 用量總覽（token 為每日重置） */}
         <div className="mb-4 grid grid-cols-3 gap-2">
           <div className="rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 shadow-sm">
-            <div className="text-[10px] text-[#9ca3af]">本月活躍用戶</div>
+            <div className="text-[10px] text-[#9ca3af]">今日活躍用戶</div>
             <div className="text-lg font-semibold text-[#111827]">{monthStats.userCount}</div>
           </div>
           <div className="rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 shadow-sm">
-            <div className="text-[10px] text-[#9ca3af]">本月 Token 用量</div>
+            <div className="text-[10px] text-[#9ca3af]">今日 Token 用量</div>
             <div className="text-lg font-semibold text-[#111827]">{formatTokens(monthStats.totalTokens)}</div>
           </div>
           <div className="rounded-lg border border-[#e5e7eb] bg-white px-3 py-2 shadow-sm">
-            <div className="text-[10px] text-[#9ca3af]">預估成本（粗估）</div>
+            <div className="text-[10px] text-[#9ca3af]">今日預估成本（粗估）</div>
             <div className="text-lg font-semibold text-[#111827]">${estimateUsd(monthStats.totalTokens).toFixed(2)} USD</div>
           </div>
         </div>
