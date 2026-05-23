@@ -377,21 +377,26 @@ async function handleEvent(event, client) {
     }
 
     // 推播通知到客服群組（LINE + Teams 雙軌）
+    // 注意：必須 await，否則 handleEvent return 後 Vercel 會 kill function 導致 Teams 還沒送完
+    // 與 replyMessage 並行：客人秒收 reply，function 等到通知完成才結束
     const { notifyGroupId: nGid, teamsWebhookUrl: nTeams } = await getKeywords();
+    const tasksHandoff = [
+      client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [
+          {
+            type: "text",
+            text: "好的！收到您的需求～ ✨ 請稍候，我們的客服人員會盡快回覆您！",
+          },
+        ],
+      }),
+    ];
     if (nGid || nTeams) {
       const name = await getDisplayName(client, userId);
-      notifyStaffGroup(client, nGid, nTeams, name, userMessage);
+      tasksHandoff.push(notifyStaffGroup(client, nGid, nTeams, name, userMessage));
     }
-
-    return client.replyMessage({
-      replyToken: event.replyToken,
-      messages: [
-        {
-          type: "text",
-          text: "好的！收到您的需求～ ✨ 請稍候，我們的客服人員會盡快回覆您！",
-        },
-      ],
-    });
+    await Promise.all(tasksHandoff);
+    return;
   }
 
   // 檢查 token 額度
@@ -399,22 +404,25 @@ async function handleEvent(event, client) {
     await switchToHuman(userId);
     await saveMessage(userId, "user", userMessage);
 
-    // 推播通知到客服群組（LINE + Teams 雙軌）
+    // 推播通知到客服群組（LINE + Teams 雙軌）— 同上，await + 並行
     const { notifyGroupId: nGid2, teamsWebhookUrl: nTeams2 } = await getKeywords();
+    const tasksTokenLimit = [
+      client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [
+          {
+            type: "text",
+            text: "感謝您的耐心詢問 ✨ 為了提供您更好的服務品質，接下來將由真人客服為您服務，請稍候！",
+          },
+        ],
+      }),
+    ];
     if (nGid2 || nTeams2) {
       const name = await getDisplayName(client, userId);
-      notifyStaffGroup(client, nGid2, nTeams2, name, "（AI 額度用完，自動轉真人）");
+      tasksTokenLimit.push(notifyStaffGroup(client, nGid2, nTeams2, name, "（AI 額度用完，自動轉真人）"));
     }
-
-    return client.replyMessage({
-      replyToken: event.replyToken,
-      messages: [
-        {
-          type: "text",
-          text: "感謝您的耐心詢問 ✨ 為了提供您更好的服務品質，接下來將由真人客服為您服務，請稍候！",
-        },
-      ],
-    });
+    await Promise.all(tasksTokenLimit);
+    return;
   }
 
   // AI 回覆
@@ -447,9 +455,10 @@ async function handleEvent(event, client) {
       console.log(`[OK] user=${userId} total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed} attempts=${attempts?.length || 1}`);
 
       // AI 表示不確定 → 推一則給客服群組（不切真人模式，AI 仍正常回覆）
+      // 必須 await，否則 function 結束時通知還沒送完
       if (typeof reply === "string" && reply.includes("不太確定") && (notifyGroupId || teamsWebhookUrl)) {
         const displayName = await getDisplayName(client, userId).catch(() => "未知客人");
-        notifyAINotSure(client, notifyGroupId, teamsWebhookUrl, displayName, userMessage);
+        await notifyAINotSure(client, notifyGroupId, teamsWebhookUrl, displayName, userMessage);
       }
     } catch (replyErr) {
       console.error(`[ReplyFail] ${replyErr.message} — fallback to push`);
