@@ -243,13 +243,22 @@ async function pushLineMessage(groupId: string, text: string) {
   }
 }
 
-// Power Automate flow trigger — flow 的 "When a HTTP request is received" 需可消費 { title, text }
+// Power Automate flow trigger — flow 的 "Post card in a chat or channel" 直接消費 AdaptiveCard JSON
 async function pushTeamsMessage(webhookUrl: string, title: string, text: string) {
+  const card = {
+    type: "AdaptiveCard",
+    $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
+    version: "1.4",
+    body: [
+      { type: "TextBlock", size: "Large", weight: "Bolder", text: title, wrap: true },
+      { type: "TextBlock", text, wrap: true, spacing: "Medium" },
+    ],
+  };
   try {
     const res = await fetch(webhookUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, text }),
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(card),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => "");

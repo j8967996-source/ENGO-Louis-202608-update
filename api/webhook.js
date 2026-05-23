@@ -95,14 +95,25 @@ async function getKeywords() {
 
 /**
  * 推到 Teams（Power Automate webhook）— 一律 best-effort，失敗不影響 LINE
+ * Flow 的「Post card in a chat or channel」直接把 request body 當 AdaptiveCard 解析，
+ * 所以這裡直接送一張合法的 AdaptiveCard JSON。
  */
 async function pushTeams(webhookUrl, title, text) {
   if (!webhookUrl) return;
+  const card = {
+    type: "AdaptiveCard",
+    $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
+    version: "1.4",
+    body: [
+      { type: "TextBlock", size: "Large", weight: "Bolder", text: title, wrap: true },
+      { type: "TextBlock", text, wrap: true, spacing: "Medium" },
+    ],
+  };
   try {
     const res = await fetch(webhookUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, text }),
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(card),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
