@@ -71,7 +71,7 @@ async function getKeywords() {
 
   const { data } = await supabase
     .from("ai_config")
-    .select("human_keywords, ai_resume_keywords, skip_exact_keywords, notify_group_id")
+    .select("human_keywords, ai_resume_keywords, skip_exact_keywords, notify_group_id, teams_webhook_url")
     .limit(1)
     .single();
 
@@ -80,6 +80,7 @@ async function getKeywords() {
     aiResumeKeywords: (data?.ai_resume_keywords && data.ai_resume_keywords.length > 0) ? data.ai_resume_keywords : DEFAULT_AI_RESUME_KEYWORDS,
     skipExactKeywords: (data?.skip_exact_keywords && data.skip_exact_keywords.length > 0) ? data.skip_exact_keywords : DEFAULT_SKIP_EXACT_KEYWORDS,
     notifyGroupId: data?.notify_group_id || null,
+    teamsWebhookUrl: data?.teams_webhook_url || null,
   };
   keywordsTime = now;
 
@@ -87,69 +88,91 @@ async function getKeywords() {
 }
 
 // ============================================
-// 客服群組通知
+// 客服群組通知（LINE + Microsoft Teams 雙軌）
+// LINE 有月推播額度限制，因此同時 push 到 Teams Webhook 做備援。
+// Teams URL 是 Power Automate flow trigger，預期收 { title, text } JSON。
 // ============================================
 
 /**
- * 推播通知到客服群組
+ * 推到 Teams（Power Automate webhook）— 一律 best-effort，失敗不影響 LINE
  */
-async function notifyStaffGroup(client, groupId, customerName, triggerMessage) {
+async function pushTeams(webhookUrl, title, text) {
+  if (!webhookUrl) return;
   try {
-    await client.pushMessage({
-      to: groupId,
-      messages: [
-        {
-          type: "text",
-          text: `🔔 客人「${customerName}」需要真人客服！\n💬 「${triggerMessage}」\n\n請到 LINE OA 後台回覆。`,
-        },
-      ],
+    const res = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, text }),
     });
-    console.log(`[Notify] Sent notification to group ${groupId}`);
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      // 不要 log 完整 URL（含 sig token），只記 host
+      let host = "unknown";
+      try { host = new URL(webhookUrl).host; } catch {}
+      console.error(`[Teams] push 失敗 host=${host} status=${res.status} body=${body.slice(0, 200)}`);
+    }
   } catch (err) {
-    console.error("[Notify] Failed to send group notification:", err.message);
+    console.error("[Teams] push 例外：", err.message);
   }
 }
 
 /**
- * AI 回「不太確定」時，推播給客服群組讓真人接手
- * 不切換 human 狀態 — AI 仍可繼續回覆，只是知會
+ * LINE 群組 push — 包成 helper 以便和 Teams 並行
  */
-async function notifyAINotSure(client, groupId, customerName, userQuestion) {
+async function pushLineGroup(client, groupId, text) {
   if (!groupId) return;
-  try {
-    await client.pushMessage({
-      to: groupId,
-      messages: [
-        {
-          type: "text",
-          text: `❓ AI 不確定答案，可能需要真人協助\n👤 客人：${customerName}\n💬 提問：「${userQuestion}」`,
-        },
-      ],
-    });
-    console.log(`[NotifyAINotSure] Sent to group ${groupId}`);
-  } catch (err) {
-    console.error("[NotifyAINotSure] push 失敗：", err.message);
-  }
-}
-
-/**
- * 漏訊息/異常事件推播到客服群組（重用 notify_group_id）
- * 結構：title 一行、details 多行，便於從手機快速判讀「Vercel 還是 LLM」
- */
-async function notifyFailure(client, groupId, title, details) {
-  if (!groupId) {
-    console.error("[NotifyFailure] notify_group_id 未設定，跳過推播：", title);
-    return;
-  }
-  const text = [title, ...details].join("\n");
   try {
     await client.pushMessage({
       to: groupId,
       messages: [{ type: "text", text }],
     });
   } catch (err) {
-    console.error("[NotifyFailure] push 失敗：", err.message);
+    console.error("[LINE] group push 失敗：", err.message);
   }
+}
+
+/**
+ * 推播通知到客服群組
+ */
+async function notifyStaffGroup(client, groupId, teamsUrl, customerName, triggerMessage) {
+  const title = `🔔 客人「${customerName}」需要真人客服！`;
+  const body = `💬 「${triggerMessage}」\n\n請到 LINE OA 後台回覆。`;
+  await Promise.allSettled([
+    pushLineGroup(client, groupId, `${title}\n${body}`),
+    pushTeams(teamsUrl, title, body),
+  ]);
+  console.log(`[Notify] handoff 通知已送出 group=${groupId || "-"} teams=${teamsUrl ? "yes" : "no"}`);
+}
+
+/**
+ * AI 回「不太確定」時，推播給客服群組讓真人接手
+ * 不切換 human 狀態 — AI 仍可繼續回覆，只是知會
+ */
+async function notifyAINotSure(client, groupId, teamsUrl, customerName, userQuestion) {
+  if (!groupId && !teamsUrl) return;
+  const title = `❓ AI 不確定答案，可能需要真人協助`;
+  const body = `👤 客人：${customerName}\n💬 提問：「${userQuestion}」`;
+  await Promise.allSettled([
+    pushLineGroup(client, groupId, `${title}\n${body}`),
+    pushTeams(teamsUrl, title, body),
+  ]);
+  console.log(`[NotifyAINotSure] 已送出 group=${groupId || "-"} teams=${teamsUrl ? "yes" : "no"}`);
+}
+
+/**
+ * 漏訊息/異常事件推播到客服群組（重用 notify_group_id）
+ * 結構：title 一行、details 多行，便於從手機快速判讀「Vercel 還是 LLM」
+ */
+async function notifyFailure(client, groupId, teamsUrl, title, details) {
+  if (!groupId && !teamsUrl) {
+    console.error("[NotifyFailure] 沒有任何通知通道（LINE / Teams 都未設定），跳過：", title);
+    return;
+  }
+  const body = details.join("\n");
+  await Promise.allSettled([
+    pushLineGroup(client, groupId, [title, ...details].join("\n")),
+    pushTeams(teamsUrl, title, body),
+  ]);
 }
 
 function fmtAttempts(attempts) {
@@ -276,7 +299,7 @@ async function handleEvent(event, client) {
 
   console.log(`[${userId}] 收到: ${userMessage}`);
 
-  const [{ status, tokensUsed }, { humanKeywords, aiResumeKeywords, skipExactKeywords, notifyGroupId }] = await Promise.all([
+  const [{ status, tokensUsed }, { humanKeywords, aiResumeKeywords, skipExactKeywords, notifyGroupId, teamsWebhookUrl }] = await Promise.all([
     getUserStatus(userId),
     getKeywords(),
   ]);
@@ -342,11 +365,11 @@ async function handleEvent(event, client) {
       }
     }
 
-    // 推播通知到客服群組
-    const { notifyGroupId } = await getKeywords();
-    if (notifyGroupId) {
+    // 推播通知到客服群組（LINE + Teams 雙軌）
+    const { notifyGroupId: nGid, teamsWebhookUrl: nTeams } = await getKeywords();
+    if (nGid || nTeams) {
       const name = await getDisplayName(client, userId);
-      notifyStaffGroup(client, notifyGroupId, name, userMessage);
+      notifyStaffGroup(client, nGid, nTeams, name, userMessage);
     }
 
     return client.replyMessage({
@@ -365,11 +388,11 @@ async function handleEvent(event, client) {
     await switchToHuman(userId);
     await saveMessage(userId, "user", userMessage);
 
-    // 推播通知到客服群組
-    const { notifyGroupId } = await getKeywords();
-    if (notifyGroupId) {
+    // 推播通知到客服群組（LINE + Teams 雙軌）
+    const { notifyGroupId: nGid2, teamsWebhookUrl: nTeams2 } = await getKeywords();
+    if (nGid2 || nTeams2) {
       const name = await getDisplayName(client, userId);
-      notifyStaffGroup(client, notifyGroupId, name, "（AI 額度用完，自動轉真人）");
+      notifyStaffGroup(client, nGid2, nTeams2, name, "（AI 額度用完，自動轉真人）");
     }
 
     return client.replyMessage({
@@ -413,9 +436,9 @@ async function handleEvent(event, client) {
       console.log(`[OK] user=${userId} total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed} attempts=${attempts?.length || 1}`);
 
       // AI 表示不確定 → 推一則給客服群組（不切真人模式，AI 仍正常回覆）
-      if (typeof reply === "string" && reply.includes("不太確定") && notifyGroupId) {
+      if (typeof reply === "string" && reply.includes("不太確定") && (notifyGroupId || teamsWebhookUrl)) {
         const displayName = await getDisplayName(client, userId).catch(() => "未知客人");
-        notifyAINotSure(client, notifyGroupId, displayName, userMessage);
+        notifyAINotSure(client, notifyGroupId, teamsWebhookUrl, displayName, userMessage);
       }
     } catch (replyErr) {
       console.error(`[ReplyFail] ${replyErr.message} — fallback to push`);
@@ -425,14 +448,14 @@ async function handleEvent(event, client) {
           to: userId,
           messages: buildLineMessages(reply),
         });
-        await notifyFailure(client, notifyGroupId, "⚠️ replyToken 失效，已改用 push 補送", [
+        await notifyFailure(client, notifyGroupId, teamsWebhookUrl, "⚠️ replyToken 失效，已改用 push 補送", [
           `客人：${displayName} (${userId.slice(0, 8)}…)`,
           `訊息：「${userMessage.slice(0, 60)}」`,
           `total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed}`,
           `replyError: ${replyErr.message.slice(0, 120)}`,
         ]);
       } catch (pushErr) {
-        await notifyFailure(client, notifyGroupId, "🚨 漏訊息！reply 與 push 都失敗", [
+        await notifyFailure(client, notifyGroupId, teamsWebhookUrl, "🚨 漏訊息！reply 與 push 都失敗", [
           `客人：${displayName} (${userId.slice(0, 8)}…)`,
           `訊息：「${userMessage.slice(0, 60)}」`,
           `total=${totalMs}ms ai=${aiLatencyMs}ms model=${modelUsed}`,
@@ -458,7 +481,7 @@ async function handleEvent(event, client) {
 
     // 推播失敗事件給客服群組（含時間明細，協助判斷 Vercel vs LLM）
     const displayName = await getDisplayName(client, userId).catch(() => "未知客人");
-    await notifyFailure(client, notifyGroupId, isImageMessage ? "🚨 AI 看圖失敗" : "🚨 AI 漏訊息（全部模型失敗）", [
+    await notifyFailure(client, notifyGroupId, teamsWebhookUrl, isImageMessage ? "🚨 AI 看圖失敗" : "🚨 AI 漏訊息（全部模型失敗）", [
       `客人：${displayName} (${userId.slice(0, 8)}…)`,
       `訊息：「${userMessage.slice(0, 80)}」`,
       `total=${totalMs}ms（webhook 進入到失敗）`,
@@ -482,7 +505,7 @@ async function handleEvent(event, client) {
     } catch (replyErr) {
       // 兜底訊息也送不出去 → 通知群組，避免完全靜默
       console.error(`[FallbackReplyFail] ${replyErr.message}`);
-      await notifyFailure(client, notifyGroupId, "🚨 兜底訊息也送不出去（replyToken 已死）", [
+      await notifyFailure(client, notifyGroupId, teamsWebhookUrl, "🚨 兜底訊息也送不出去（replyToken 已死）", [
         `客人：${displayName} (${userId.slice(0, 8)}…)`,
         `訊息：「${userMessage.slice(0, 60)}」`,
         `replyError: ${replyErr.message.slice(0, 120)}`,
@@ -545,11 +568,11 @@ async function handler(req, res) {
     // 一個 event 失敗不再讓整批回 500（避免 LINE 重送造成連鎖失效）
     const rejected = results.filter((r) => r.status === "rejected");
     if (rejected.length > 0) {
-      const { notifyGroupId } = await getKeywords();
+      const { notifyGroupId, teamsWebhookUrl } = await getKeywords();
       for (const r of rejected) {
         console.error("[Webhook] handleEvent rejected:", r.reason?.message || r.reason);
       }
-      await notifyFailure(client, notifyGroupId, "🚨 Webhook 內有 event 處理失敗", [
+      await notifyFailure(client, notifyGroupId, teamsWebhookUrl, "🚨 Webhook 內有 event 處理失敗", [
         `${rejected.length}/${events.length} 失敗`,
         ...rejected.slice(0, 3).map((r, i) => `[${i + 1}] ${(r.reason?.message || String(r.reason)).slice(0, 120)}`),
         `→ 整批仍回 200，避免 LINE 重送`,

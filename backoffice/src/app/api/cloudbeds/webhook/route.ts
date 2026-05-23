@@ -30,6 +30,7 @@ const HANDLED_EVENTS = [
  *   2. Update hotel_reservations in DB
  *   3. Write a notification record
  *   4. Push a LINE message to the staff group
+ *   5. Push to Microsoft Teams (Power Automate webhook) — 雙軌備援，避免 LINE 月推播額度耗盡
  */
 export async function POST(request: NextRequest) {
   let body: any;
@@ -67,13 +68,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "CLOUDBEDS_API_KEY not configured" }, { status: 500 });
   }
 
-  // Get LINE group ID from ai_config
+  // Get LINE group ID + Teams webhook URL from ai_config
   const { data: aiConfig } = await supabase
     .from("ai_config")
-    .select("notify_group_id")
+    .select("notify_group_id, teams_webhook_url")
     .limit(1)
     .single();
   const lineGroupId = aiConfig?.notify_group_id;
+  const teamsWebhookUrl = aiConfig?.teams_webhook_url;
 
   // Fetch latest reservation data from Cloudbeds
   const pid = propertyId ? `propertyID=${propertyId}&` : "";
@@ -198,9 +200,14 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Push LINE message
-    if (lineGroupId && lineText) {
-      await pushLineMessage(lineGroupId, lineText);
+    // Push LINE + Teams 並行（任一失敗不影響另一邊）
+    if (lineText) {
+      const [teamsTitle, ...teamsBodyLines] = lineText.split("\n\n");
+      const teamsText = teamsBodyLines.join("\n\n");
+      await Promise.allSettled([
+        lineGroupId ? pushLineMessage(lineGroupId, lineText) : Promise.resolve(),
+        teamsWebhookUrl ? pushTeamsMessage(teamsWebhookUrl, teamsTitle, teamsText) : Promise.resolve(),
+      ]);
     }
   }
 
@@ -233,6 +240,25 @@ async function pushLineMessage(groupId: string, text: string) {
     }
   } catch (err) {
     console.error("LINE push error:", err);
+  }
+}
+
+// Power Automate flow trigger — flow 的 "When a HTTP request is received" 需可消費 { title, text }
+async function pushTeamsMessage(webhookUrl: string, title: string, text: string) {
+  try {
+    const res = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, text }),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      let host = "unknown";
+      try { host = new URL(webhookUrl).host; } catch {}
+      console.error(`Teams push failed host=${host} status=${res.status} body=${body.slice(0, 200)}`);
+    }
+  } catch (err) {
+    console.error("Teams push error:", err);
   }
 }
 
