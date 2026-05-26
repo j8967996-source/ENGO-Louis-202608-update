@@ -27,7 +27,7 @@ export default function VendorsPage() {
         { key: "description", label: "Description", render: (r) => r.description || "-" },
       ]}
       defaultValues={{
-        request_category: "El Nido Go & VIP",
+        request_category: "OP - El Nido Go",
         payment_or_liquidation: "Payment Request",
         active: true,
       }}
@@ -58,7 +58,7 @@ export default function VendorsPage() {
             <div className="space-y-2">
               <Label>Request Category</Label>
               <div className="rounded-md border border-[#e5e7eb] bg-[#f9fafb] px-3 py-2 text-sm text-[#6b7280]">
-                El Nido Go &amp; VIP
+                OP - El Nido Go
               </div>
             </div>
             <div className="space-y-2">

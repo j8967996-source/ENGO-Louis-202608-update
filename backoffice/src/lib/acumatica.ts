@@ -206,7 +206,7 @@ export async function pushAPBill(bill: {
     Hold:        { value: true },
     custom: {
       Document: {
-        AttributeBILLTYPE: { type: "CustomStringField", value: bill.request_category ?? "El Nido Go & VIP" },
+        AttributeBILLTYPE: { type: "CustomStringField", value: bill.request_category ?? "OP - El Nido Go" },
         AttributePPMTYPE:  { type: "CustomStringField", value: bill.payment_or_liquidation ?? "Payment Request" },
       },
     },

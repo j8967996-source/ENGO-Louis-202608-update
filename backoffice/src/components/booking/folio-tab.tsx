@@ -362,7 +362,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
           date: today,
           vendor_ref: "Refund",
           description: billDescription,
-          request_category: "El Nido Go & VIP",
+          request_category: "OP - El Nido Go",
           payment_or_liquidation: "Payment Request",
           booking_id: booking.id,
           folio_line_id: line.id,
