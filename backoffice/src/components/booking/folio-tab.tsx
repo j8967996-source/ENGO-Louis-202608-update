@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { useRole } from "@/components/role-provider";
+import { useUserMap } from "@/lib/use-user-map";
 import { can } from "@/lib/permissions";
 import type { BookingData } from "@/app/(app)/bookings/[id]/page";
 
@@ -29,9 +30,11 @@ interface FolioLine {
   reference_number: string | null;
   description: string | null;
   created_by: string | null;
+  updated_by: string | null;
   posted_by: string | null;
   posted_at: string | null;
   created_at: string;
+  updated_at: string | null;
   payment_date: string | null;
   transaction_codes: { code: string; name: string; type: string; debit_account: string | null; debit_subaccount: string | null; credit_account: string | null; credit_subaccount: string | null } | null;
   sales_remittances: { remittance_number: string } | null;
@@ -49,6 +52,7 @@ type ModalType = "payment" | "revenue" | "refund" | "discount" | null;
 export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingData; onRefresh: () => void }) {
   const supabase = createClient();
   const role = useRole();
+  const { nameOf } = useUserMap();
   const [lines, setLines] = useState<FolioLine[]>([]);
   const [txCodes, setTxCodes] = useState<TransactionCode[]>([]);
   const [modalType, setModalType] = useState<ModalType>(null);
@@ -340,6 +344,10 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       if (!erpData.success) {
         erpProgress.fail(`ERP sync failed: ${erpData.error}`);
       } else {
+        // 把 ERP 傳票號碼寫回 gl_entries, 供對賬表顯示
+        if (erpData.batchNbr) {
+          await supabase.from("gl_entries").update({ erp_batch_nbr: erpData.batchNbr }).eq("id", glData.id);
+        }
         erpProgress.success(`Synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
       }
     }
@@ -410,6 +418,10 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       if (!erpData.success) {
         erpProgress.fail(`ERP sync failed: ${erpData.error}`);
       } else {
+        // 把 ERP AP ref 寫回 folio_line, 供對賬表的退款列顯示傳票號碼
+        if (erpData.refNbr) {
+          await supabase.from("folio_lines").update({ erp_ref_nbr: erpData.refNbr }).eq("id", line.id);
+        }
         erpProgress.success(`Synced to ERP${erpData.refNbr ? ` (${erpData.refNbr})` : ""}`);
       }
     }
@@ -623,9 +635,16 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
             {(line.type === "payment" || line.type === "refund") && line.payment_date && (
               <span className="mr-2">Payment Date: {line.payment_date}</span>
             )}
-            {formatDateTime(line.created_at)}
+            Created {formatDateTime(line.created_at)}
+            {nameOf(line.created_by) && <span> by {nameOf(line.created_by)}</span>}
             {line.sales_remittances && <span className="ml-2">SR: {line.sales_remittances.remittance_number}</span>}
           </div>
+          {line.updated_at && line.updated_at !== line.created_at && (
+            <div className="text-[10px] text-[#9ca3af]">
+              Last modified {formatDateTime(line.updated_at)}
+              {nameOf(line.updated_by) && <span> by {nameOf(line.updated_by)}</span>}
+            </div>
+          )}
         </div>
         <div className="flex flex-col items-end gap-1">
           <div className="flex items-center gap-1.5">

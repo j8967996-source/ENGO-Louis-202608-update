@@ -15,6 +15,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { DatePicker } from "@/components/ui/date-picker";
+import { formatDateTime } from "@/lib/utils";
+import { useUserMap } from "@/lib/use-user-map";
 import { toast } from "sonner";
 
 interface RemittanceLine {
@@ -25,7 +27,11 @@ interface RemittanceLine {
   status: string;
   reference_number: string | null;
   description: string | null;
+  erp_ref_nbr: string | null;
   created_at: string;
+  created_by: string | null;
+  updated_at: string | null;
+  updated_by: string | null;
   payment_date: string | null;
   bookings: { booking_number: string; start_date: string; end_date: string } | null;
   transaction_codes: { code: string; name: string; type: string; debit_account: string | null; debit_subaccount: string | null; credit_account: string | null; credit_subaccount: string | null } | null;
@@ -34,7 +40,10 @@ interface RemittanceLine {
 export function SalesRemittanceTab() {
   const supabase = createClient();
   const erpProgress = useErpProgress();
+  const { nameOf } = useUserMap();
   const [lines, setLines] = useState<RemittanceLine[]>([]);
+  // folio_line_id → ERP 傳票號碼 (payment 列的 GL batch number)
+  const [voucherMap, setVoucherMap] = useState<Map<string, string>>(new Map());
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -57,11 +66,36 @@ export function SalesRemittanceTab() {
     setLoading(true);
     const { data } = await supabase
       .from("folio_lines")
-      .select("id, booking_id, type, amount, status, reference_number, description, created_at, payment_date, bookings(booking_number, start_date, end_date), transaction_codes(code, name, type, debit_account, debit_subaccount, credit_account, credit_subaccount)")
+      .select("id, booking_id, type, amount, status, reference_number, description, erp_ref_nbr, created_at, created_by, updated_at, updated_by, payment_date, bookings(booking_number, start_date, end_date), transaction_codes(code, name, type, debit_account, debit_subaccount, credit_account, credit_subaccount)")
       .in("type", ["payment", "refund"])
       .order("created_at", { ascending: false });
 
-    setLines((data as unknown as RemittanceLine[]) || []);
+    const rows = (data as unknown as RemittanceLine[]) || [];
+    setLines(rows);
+
+    // 傳票號碼: payment 列 → gl_entry_lines(folio_line_id) → gl_entries.erp_batch_nbr
+    // gl_entry_lines 不在 repo schema, 不賭 PostgREST FK embedding, 分兩段查再用 client map
+    const paymentIds = rows.filter((l) => l.type === "payment").map((l) => l.id);
+    const map = new Map<string, string>();
+    if (paymentIds.length > 0) {
+      const { data: gle } = await supabase
+        .from("gl_entry_lines")
+        .select("folio_line_id, gl_id")
+        .in("folio_line_id", paymentIds);
+      const glIds = [...new Set((gle || []).map((g) => g.gl_id as string))];
+      if (glIds.length > 0) {
+        const { data: gls } = await supabase
+          .from("gl_entries")
+          .select("id, erp_batch_nbr")
+          .in("id", glIds);
+        const batchByGl = new Map((gls || []).map((g) => [g.id as string, (g.erp_batch_nbr as string | null) ?? null]));
+        (gle || []).forEach((g) => {
+          const b = batchByGl.get(g.gl_id as string);
+          if (b) map.set(g.folio_line_id as string, b);
+        });
+      }
+    }
+    setVoucherMap(map);
     setLoading(false);
   }, []);
 
@@ -269,6 +303,10 @@ export function SalesRemittanceTab() {
           if (!erpData.success) {
             erpProgress.fail(`ERP sync failed: ${erpData.error}`);
           } else {
+            // 把 ERP 傳票號碼寫回 gl_entries, 供對賬表顯示
+            if (erpData.batchNbr) {
+              await supabase.from("gl_entries").update({ erp_batch_nbr: erpData.batchNbr }).eq("id", glData.id);
+            }
             const unmatchedNote = newUnmatched.size > 0 ? ` (${newUnmatched.size} unmatched — please review)` : "";
             erpProgress.success(`${newMatched.size} synced${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}${unmatchedNote}`);
           }
@@ -366,13 +404,16 @@ export function SalesRemittanceTab() {
               <TableHead className="text-right">Amount</TableHead>
               <TableHead>Payment Ref</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>傳票號碼</TableHead>
+              <TableHead>Created</TableHead>
+              <TableHead>Last Modified</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
-              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-6">Loading...</TableCell></TableRow>
+              <TableRow><TableCell colSpan={10} className="text-center text-muted-foreground py-6">Loading...</TableCell></TableRow>
             ) : filtered.length === 0 ? (
-              <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-6">No records</TableCell></TableRow>
+              <TableRow><TableCell colSpan={10} className="text-center text-muted-foreground py-6">No records</TableCell></TableRow>
             ) : filtered.map((line) => {
               const isUnmatched = unmatchedIds.has(line.id);
               return (
@@ -404,6 +445,23 @@ export function SalesRemittanceTab() {
                       {line.status === "on_hold" ? "On hold" : line.status}
                     </Badge>
                   </TableCell>
+                  <TableCell className="text-sm font-mono">
+                    {line.type === "refund" ? (line.erp_ref_nbr || "-") : (voucherMap.get(line.id) || "-")}
+                  </TableCell>
+                  <TableCell className="text-[11px] text-[#6b7280] whitespace-nowrap">
+                    <div>{formatDateTime(line.created_at)}</div>
+                    {nameOf(line.created_by) && <div className="text-[#9ca3af]">{nameOf(line.created_by)}</div>}
+                  </TableCell>
+                  <TableCell className="text-[11px] text-[#6b7280] whitespace-nowrap">
+                    {line.updated_at && line.updated_at !== line.created_at ? (
+                      <>
+                        <div>{formatDateTime(line.updated_at)}</div>
+                        {nameOf(line.updated_by) && <div className="text-[#9ca3af]">{nameOf(line.updated_by)}</div>}
+                      </>
+                    ) : (
+                      <span className="text-[#9ca3af]">-</span>
+                    )}
+                  </TableCell>
                 </TableRow>
               );
             })}
@@ -412,7 +470,7 @@ export function SalesRemittanceTab() {
             <tr className="border-t border-[#e5e7eb] bg-[#f9fafb]">
               <td colSpan={4} className="p-2 text-xs text-[#6b7280]">{filtered.length} records</td>
               <td className="p-2 text-right text-sm font-semibold">{total.toLocaleString()}</td>
-              <td colSpan={2} />
+              <td colSpan={5} />
             </tr>
           </tfoot>
         </Table>
