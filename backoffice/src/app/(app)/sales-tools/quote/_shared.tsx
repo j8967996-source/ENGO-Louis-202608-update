@@ -10,11 +10,13 @@ import {
   Plane, Truck, Hotel as HotelIcon, Sailboat, Trees, Waves, Ship,
   Coins, Bus, UtensilsCrossed, PiggyBank, Calendar, Tag,
   Sparkles, Gift, Camera, Ticket, Music, Wine, Cake, Heart,
-  CheckCircle2, AlertTriangle, XCircle, BarChart3,
+  CheckCircle2, AlertTriangle, XCircle, BarChart3, Lock,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
+import { naturalSortByCode } from "@/lib/natural-sort";
+import { DEFAULTS } from "@/lib/quote-data";
 import type { PartnerScenario, CostItem } from "@/lib/quote-data";
 
 export const PARTNER_DISCOUNT_KEY = "elnido_quote_partner_discount";
@@ -99,45 +101,47 @@ export function AdminBreakdown({
   const npColor = netMargin >= 0.15 ? "text-emerald-700" : netMargin >= 0 ? "text-amber-700" : "text-rose-700";
 
   return (
-    <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-3">
-      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-rose-800">
-        🔒 內部成本明細（Admin）
+    <div className="rounded-lg border border-slate-200 bg-white p-3">
+      <div className="mb-3 flex items-center gap-2">
+        <Lock className="h-4 w-4 text-slate-500" />
+        <span className="text-sm font-bold text-slate-800">內部成本明細</span>
+        <span className="text-[10px] text-slate-400">（Admin）</span>
       </div>
       <div className="grid gap-2 text-xs sm:grid-cols-2">
-        <div className="rounded bg-white/70 px-2 py-1.5">
+        <div className="rounded border border-slate-100 bg-slate-50/50 px-2 py-1.5">
           <span className="text-muted-foreground">每人成本（PHP）</span>
           <div className="font-semibold">{fmtPhp(cost.totalPHP)}</div>
         </div>
-        <div className="rounded bg-white/70 px-2 py-1.5">
+        <div className="rounded border border-slate-100 bg-slate-50/50 px-2 py-1.5">
           <span className="text-muted-foreground">每人成本（TWD）</span>
           <div className="font-semibold">{fmtTwd(cost.totalTWD)}</div>
         </div>
-        <div className="rounded bg-white/70 px-2 py-1.5">
+        <div className="rounded border border-slate-100 bg-slate-50/50 px-2 py-1.5">
           <span className="text-muted-foreground">毛利率（不含攤分）</span>
           <div className={`font-semibold ${gpColor}`}>{(grossMargin * 100).toFixed(1)}%</div>
         </div>
-        <div className="rounded bg-white/70 px-2 py-1.5">
+        <div className="rounded border border-slate-100 bg-slate-50/50 px-2 py-1.5">
           <span className="text-muted-foreground">淨利率（含攤分）</span>
           <div className={`font-semibold ${npColor}`}>{(netMargin * 100).toFixed(1)}%</div>
         </div>
-        <div className="rounded bg-white/70 px-2 py-1.5 sm:col-span-2">
+        <div className="rounded border border-slate-100 bg-slate-50/50 px-2 py-1.5 sm:col-span-2">
           <span className="text-muted-foreground">每人攤分固定成本</span>
           <div className="font-semibold">{fmtTwd(opexPP)} / 人</div>
         </div>
       </div>
 
       {Object.keys(cost.byCat).length > 0 && (
-        <div className="mt-2 border-t border-rose-200 pt-2">
-          <div className="mb-1 text-[10px] font-semibold uppercase text-rose-800">類別小計（PHP 等值）</div>
+        <div className="mt-3 border-t border-slate-200 pt-2">
+          <div className="mb-1 text-[11px] font-semibold text-slate-600">類別小計（PHP 等值）</div>
           <div className="grid gap-1 text-[11px] sm:grid-cols-2">
             {Object.entries(cost.byCat).map(([cat, php]) => (
-              <div key={cat} className="flex justify-between rounded bg-white/70 px-2 py-1">
+              <div key={cat} className="flex justify-between rounded border border-slate-100 bg-slate-50/50 px-2 py-1">
                 <span className="text-muted-foreground">{cat}</span>
                 <span className="font-medium">{fmtPhp(php)}</span>
               </div>
             ))}
             {tgInfo && cost.tgPhp > 0 && (
-              <div className="flex justify-between rounded bg-white/70 px-2 py-1">
+              <div className="flex justify-between rounded border border-slate-100 bg-slate-50/50 px-2 py-1">
                 <span className="text-muted-foreground">
                   導遊 {tgInfo.tgType}/{pax}人/{tgInfo.days}天 × ₱{tgInfo.perDayPhp}
                 </span>
@@ -506,7 +510,7 @@ export function useTourTypePricing() {
         .select("tour_type_id, night_number, hotel_room_type_id"),
     ]).then(([ttRes, tmplRes, prRes, roomRes, nightRes]) => {
       if (cancelled) return;
-      setTourTypes((ttRes.data ?? []) as TourTypeDB[]);
+      setTourTypes(naturalSortByCode((ttRes.data ?? []) as TourTypeDB[]));
       setTemplates((tmplRes.data ?? []) as unknown as TourTemplateRow[]);
       setPrices((prRes.data ?? []) as ServiceItemPriceRow[]);
       setRooms((roomRes.data ?? []) as unknown as HotelRoomTypeForCost[]);
@@ -709,7 +713,7 @@ export function PartnerDiscount({
   scenarios,
   currentPax,
 }: {
-  discount: number;
+  discount: number;   // 內部一律存 TWD
   onChange: (n: number) => void;
   scenarios: PartnerScenario[];
   currentPax: number;
@@ -717,31 +721,47 @@ export function PartnerDiscount({
   const fmt = (n: number) => `NT$${Math.round(n).toLocaleString()}`;
   const current = scenarios.find(s => s.pax === currentPax) ?? scenarios[0];
 
+  // 幣別切換（純顯示用，內部 discount 永遠是 TWD）
+  const [currency, setCurrency] = useState<"TWD" | "PHP">("TWD");
+  // 顯示值：discount 是 TWD，PHP 模式時換算成 PHP 顯示
+  const displayValue = currency === "TWD" ? discount : Math.round(discount / DEFAULTS.rate);
+
   return (
-    <div className="rounded-lg border border-cyan-200 bg-cyan-50/50 p-3">
-      <div className="mb-2 flex items-center gap-2">
-        <Handshake className="h-3.5 w-3.5 text-cyan-700" />
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-800">
-          🤝 合作扣減（Admin 試算同業/合作社報價）
-        </span>
+    <div className="rounded-lg border border-slate-200 bg-white p-3">
+      <div className="mb-3 flex items-center gap-2">
+        <Handshake className="h-4 w-4 text-[#5d8a9c]" />
+        <span className="text-sm font-bold text-slate-800">合作扣減</span>
+        <span className="text-[10px] text-slate-400">（Admin）</span>
       </div>
 
       <div className="mb-2 flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">每人扣減（TWD）</span>
+        <span className="text-xs text-muted-foreground">每人扣減</span>
+        {/* 幣別切換 TWD / PHP */}
+        <div className="flex overflow-hidden rounded-md border border-slate-200 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setCurrency("TWD")}
+            className={`px-2 py-1 ${currency === "TWD" ? "bg-[#74a2b4] text-white" : "bg-white text-slate-500"}`}
+          >TWD</button>
+          <button
+            type="button"
+            onClick={() => setCurrency("PHP")}
+            className={`px-2 py-1 ${currency === "PHP" ? "bg-[#74a2b4] text-white" : "bg-white text-slate-500"}`}
+          >PHP</button>
+        </div>
         <NumberInput
           min={0}
-          value={discount}
-          onChange={onChange}
+          value={displayValue}
+          onChange={(n) => onChange(currency === "TWD" ? n : Math.round(n * DEFAULTS.rate))}
           className="h-7 w-28 text-right text-xs"
-          placeholder="例：2,000"
+          placeholder={currency === "TWD" ? "例：2,000" : "例：3,700"}
         />
-        <span className="text-[10px] text-muted-foreground">輸入 0 即不扣</span>
       </div>
 
       {discount > 0 && current?.available && (
-        <div className="mb-2 rounded bg-white/70 p-2 text-xs">
+        <div className="mb-2 rounded border border-slate-200 bg-slate-50/50 p-2 text-xs">
           <div className="font-semibold">
-            合作價（{currentPax} 人）：<span className="text-cyan-700">{fmt(current.partnerSell)}</span> / 人
+            合作價（{currentPax} 人）：<span className="text-[#3b5b6e]">{fmt(current.partnerSell)}</span> / 人
           </div>
           <div className="text-muted-foreground">
             合作淨利 {fmt(current.netProfit)} / 人 · 整團 {fmt(current.netProfit * currentPax)} ·{" "}
@@ -775,12 +795,12 @@ export function PartnerDiscount({
 
       {discount > 0 && (
         <div>
-          <div className="mb-1 inline-flex items-center gap-1 text-[10px] font-semibold uppercase text-cyan-800">
+          <div className="mb-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
             <BarChart3 className="h-3 w-3" />同團型 × 各人數合作淨利率
           </div>
-          <div className="overflow-x-auto rounded border border-cyan-200 bg-white/70">
+          <div className="overflow-x-auto rounded border border-slate-200 bg-white">
             <table className="w-full text-[11px]">
-              <thead className="bg-cyan-100/50 text-cyan-900">
+              <thead className="bg-slate-50 text-slate-700">
                 <tr>
                   <th className="px-2 py-1 text-center font-medium">人數</th>
                   <th className="px-2 py-1 text-right font-medium">原售價</th>
@@ -794,7 +814,7 @@ export function PartnerDiscount({
                   const isCurrent = s.pax === currentPax;
                   if (!s.available) {
                     return (
-                      <tr key={s.pax} className={isCurrent ? "bg-cyan-100/40 font-semibold" : ""}>
+                      <tr key={s.pax} className={isCurrent ? "bg-[#74a2b4]/10 font-semibold" : ""}>
                         <td className="px-2 py-1 text-center">{s.pax}</td>
                         <td colSpan={4} className="px-2 py-1 text-center text-muted-foreground">—</td>
                       </tr>
@@ -808,7 +828,7 @@ export function PartnerDiscount({
                       : "text-rose-700";
                   const LblIcon = s.netMargin >= 0.15 ? CheckCircle2 : s.netMargin >= 0 ? AlertTriangle : XCircle;
                   return (
-                    <tr key={s.pax} className={isCurrent ? "bg-cyan-100/40 font-semibold" : "border-t border-cyan-100"}>
+                    <tr key={s.pax} className={isCurrent ? "bg-[#74a2b4]/10 font-semibold" : "border-t border-slate-100"}>
                       <td className="px-2 py-1 text-center">{s.pax}</td>
                       <td className="px-2 py-1 text-right tabular-nums">{fmt(s.suggested)}</td>
                       <td className="px-2 py-1 text-right tabular-nums">{fmt(s.partnerSell)}</td>

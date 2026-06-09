@@ -13,6 +13,8 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import { toast } from "sonner";
+import { ClipboardList } from "lucide-react";
+import { naturalSortByCode } from "@/lib/natural-sort";
 import type { BookingData } from "@/app/(app)/bookings/[id]/page";
 import { useUnsavedWarning } from "@/hooks/use-unsaved-warning";
 import { checkGuideConflicts, formatConflicts } from "@/lib/guide-conflicts";
@@ -43,6 +45,45 @@ interface Guide {
   calendar_color: string;
 }
 
+// special_notes 欄位用兩種分隔符切三段，避免改 DB schema
+// [行程內容] ITIN_DELIMITER [Room Note] NOTE_DELIMITER [Special Note]
+const ITIN_DELIMITER = "\n---ITINERARY-NOTE-END---\n";
+const NOTE_DELIMITER = "\n---ROOM-NOTE-END---\n";
+
+function splitNotes(combined: string | null | undefined): { itinerary: string; room: string; special: string } {
+  if (!combined) return { itinerary: "", room: "", special: "" };
+
+  // 先切 itinerary
+  let itinerary = "";
+  let rest = combined;
+  const itinIdx = rest.indexOf(ITIN_DELIMITER);
+  if (itinIdx !== -1) {
+    itinerary = rest.slice(0, itinIdx);
+    rest = rest.slice(itinIdx + ITIN_DELIMITER.length);
+  }
+
+  // 再切 room/special
+  const roomIdx = rest.indexOf(NOTE_DELIMITER);
+  if (roomIdx === -1) {
+    // 沒有 ROOM 分隔符 → 整段視為 Special（舊資料相容）
+    return { itinerary, room: "", special: rest };
+  }
+  return {
+    itinerary,
+    room: rest.slice(0, roomIdx),
+    special: rest.slice(roomIdx + NOTE_DELIMITER.length),
+  };
+}
+
+function combineNotes(itinerary: string, room: string, special: string): string {
+  let result = "";
+  if (itinerary) result = itinerary + ITIN_DELIMITER;
+  if (room && special) result += room + NOTE_DELIMITER + special;
+  else if (room) result += room + NOTE_DELIMITER;
+  else if (special) result += special;
+  return result;
+}
+
 export function BookingHeader({ booking, isNew, onSaved }: Props) {
   const supabase = createClient();
   const [saving, setSaving] = useState(false);
@@ -54,13 +95,15 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
 
   const [optionsLoaded, setOptionsLoaded] = useState(false);
 
+  const initialNotes = splitNotes(booking?.special_notes);
   const [form, setForm] = useState({
     start_date: booking?.start_date || "",
     end_date: booking?.end_date || "",
     representative_name: booking?.representative_name || "",
     representative_contact: booking?.representative_contact || "",
-    erp_number: (booking as any)?.erp_number || "",
-    special_notes: booking?.special_notes || "",
+    itinerary_note: initialNotes.itinerary,
+    room_note: initialNotes.room,
+    special_note: initialNotes.special,
     group_id: booking?.group_id || "",
     tour_type_id: booking?.tour_type_id || "",
     is_custom: (booking as any)?.is_custom || false,
@@ -80,41 +123,19 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
       supabase.from("groups").select("id, group_number, start_date, end_date, group_guides(guide_id, role)").order("group_number"),
       supabase.from("guides").select("id, name, role, calendar_color").eq("active", true).order("name"),
     ]).then(([ttRes, grpRes, guideRes]) => {
-      setTourTypes(ttRes.data || []);
+      setTourTypes(naturalSortByCode(ttRes.data || []));
       setGroups(grpRes.data || []);
       setGuides(guideRes.data || []);
       setOptionsLoaded(true);
     });
   }, []);
 
-  // Auto-fill special_notes from tour type description once options are loaded
-  useEffect(() => {
-    if (!optionsLoaded) return;
-    const tourTypeId = booking?.tour_type_id || form.tour_type_id;
-    if (!tourTypeId) return;
-    const tt = tourTypes.find((t) => t.id === tourTypeId);
-    if (tt?.description) {
-      const desc = tt.description;
-      setForm((prev) => {
-        if (prev.special_notes?.includes(desc)) return prev;
-        const combined = prev.special_notes ? `${prev.special_notes}\n${desc}` : desc;
-        return { ...prev, special_notes: combined };
-      });
-    }
-  }, [optionsLoaded]);
+  // (舊的「自動把 tour_types.description 塞進 special_notes」邏輯已移除
+  //   現在改在右側「行程內容」區塊獨立顯示，避免污染使用者的 Notes 欄位)
 
   function setField(key: string, value: string) {
     setForm((prev) => {
       const next = { ...prev, [key]: value };
-      if (key === "tour_type_id") {
-        const tt = tourTypes.find((t) => t.id === value);
-        if (tt?.description) {
-          const desc = tt.description;
-          if (!prev.special_notes?.includes(desc)) {
-            next.special_notes = prev.special_notes ? `${prev.special_notes}\n${desc}` : desc;
-          }
-        }
-      }
       if (key === "group_id") {
         // value is "" (private), "__day_tour__", or an actual group id
         if (value === "__day_tour__") {
@@ -154,8 +175,9 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
           end_date: booking?.end_date || "",
           representative_name: booking?.representative_name || "",
           representative_contact: booking?.representative_contact || "",
-          erp_number: (booking as any)?.erp_number || "",
-          special_notes: booking?.special_notes || "",
+          itinerary_note: splitNotes(booking?.special_notes).itinerary,
+          room_note: splitNotes(booking?.special_notes).room,
+          special_note: splitNotes(booking?.special_notes).special,
           group_id: booking?.group_id || "",
           tour_type_id: booking?.tour_type_id || "",
           is_custom: (booking as any)?.is_custom || false,
@@ -241,8 +263,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
       end_date: form.end_date,
       representative_name: form.representative_name,
       representative_contact: form.representative_contact || null,
-      erp_number: form.erp_number || null,
-      special_notes: form.special_notes || null,
+      special_notes: combineNotes(form.itinerary_note, form.room_note, form.special_note) || null,
       group_id: form.group_id || null,
       tour_type_id: form.tour_type_id,
       is_custom: form.is_custom,
@@ -359,142 +380,191 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
           此訂單已取消, 編輯已鎖定。如需修改請先 revert to open。
         </div>
       )}
-      <div className={`space-y-4 ${isCancelled ? "pointer-events-none opacity-60" : ""}`}>
-        {/* Row 1: Dates + Tour Type + Rep + Contact */}
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-[176px_176px_210px_1fr_1fr]">
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">Start Date *</Label>
-            <DatePicker value={form.start_date} onChange={(v) => setField("start_date", v)} />
+      <div className={`grid grid-cols-1 gap-6 lg:grid-cols-[3fr_2fr] ${isCancelled ? "pointer-events-none opacity-60" : ""}`}>
+        {/* === LEFT: 4 rows of form fields === */}
+        <div className="space-y-4">
+          {/* Row 1: Start Date | End Date */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-[#6b7280]">Start Date *</Label>
+              <DatePicker value={form.start_date} onChange={(v) => setField("start_date", v)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-[#6b7280]">End Date *</Label>
+              <DatePicker value={form.end_date} onChange={(v) => setField("end_date", v)} />
+            </div>
           </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">End Date *</Label>
-            <DatePicker value={form.end_date} onChange={(v) => setField("end_date", v)} />
+
+          {/* Row 2: Tour Type | Group */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <Label className="text-xs font-medium text-[#6b7280]">Tour Type *</Label>
+              <Select
+                value={form.tour_type_id}
+                onValueChange={(v) => setField("tour_type_id", v ?? "")}
+              >
+                <SelectTrigger className="w-full">
+                  <span data-slot="select-value" className="block flex-1 min-w-0 truncate text-left text-sm">
+                    {form.tour_type_id && optionsLoaded
+                      ? (() => { const t = tourTypes.find((x) => x.id === form.tour_type_id); return t ? `${t.code} - ${t.name}` : null; })()
+                      : <span className="text-muted-foreground">{optionsLoaded ? "Select..." : "Loading..."}</span>}
+                  </span>
+                </SelectTrigger>
+                <SelectContent>
+                  {tourTypes.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>{t.code} - {t.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5 min-w-0">
+              <Label className="text-xs font-medium text-[#6b7280]">Group (Merged)</Label>
+              <Select
+                value={form.group_id || (form.custom_type === "day_tour" ? "__day_tour__" : "__none__")}
+                onValueChange={(v) => setField("group_id", v ?? "")}
+              >
+                <SelectTrigger className="w-full">
+                  <span data-slot="select-value" className="block flex-1 min-w-0 truncate text-left text-sm">
+                    {optionsLoaded
+                      ? form.group_id
+                        ? (groups.find((g) => g.id === form.group_id)?.group_number ?? <span className="text-muted-foreground">Select...</span>)
+                        : form.custom_type === "day_tour"
+                          ? "☀ Day Tour"
+                          : "♥ Private Group"
+                      : <span className="text-muted-foreground">Loading...</span>}
+                  </span>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">♥ Private Group</SelectItem>
+                  <SelectItem value="__day_tour__">☀ Day Tour</SelectItem>
+                  {groups.map((g) => (
+                    <SelectItem key={g.id} value={g.id}>{g.group_number}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {form.is_custom && form.start_date && form.tour_type_id && (() => {
+                const [yy, mm, dd] = form.start_date.split("-");
+                const code = tourTypes.find((t) => t.id === form.tour_type_id)?.code || "TOURCODE";
+                const icon = form.custom_type === "day_tour" ? "☀" : "♥";
+                return (
+                  <p className="mt-1 text-[11px] font-mono font-medium text-[#74a2b4]">
+                    {icon} BK-{yy.slice(2)}{mm}{dd}-{code}
+                  </p>
+                );
+              })()}
+            </div>
           </div>
-          <div className="space-y-1.5 col-span-2 md:col-span-1">
-            <Label className="text-xs font-medium text-[#6b7280]">Tour Type *</Label>
-            <Select
-              value={form.tour_type_id}
-              onValueChange={(v) => setField("tour_type_id", v ?? "")}
-            >
-              <SelectTrigger>
-                <span data-slot="select-value" className="flex flex-1 text-left text-sm">
-                  {form.tour_type_id && optionsLoaded
-                    ? (() => { const t = tourTypes.find((x) => x.id === form.tour_type_id); return t ? `${t.code} - ${t.name}` : null; })()
-                    : <span className="text-muted-foreground">{optionsLoaded ? "Select..." : "Loading..."}</span>}
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                {tourTypes.map((t) => (
-                  <SelectItem key={t.id} value={t.id}>{t.code} - {t.name}</SelectItem>
+
+          {/* Row 3: Rep Name | Contact */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-[#6b7280]">Representative Name *</Label>
+              <Input value={form.representative_name} onChange={(e) => setField("representative_name", e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-[#6b7280]">Contact Info *</Label>
+              <Input value={form.representative_contact} onChange={(e) => setField("representative_contact", e.target.value)} />
+            </div>
+          </div>
+
+          {/* Row 4: Guides | Helpers */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-[#6b7280]">Guides</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {guideOptions.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() =>
+                      setSelectedGuides((prev) =>
+                        prev.includes(g.id) ? prev.filter((x) => x !== g.id) : [...prev, g.id]
+                      )
+                    }
+                    className={`inline-flex h-8 items-center rounded-full border px-4 text-sm font-medium transition-colors ${
+                      selectedGuides.includes(g.id)
+                        ? "border-transparent text-white"
+                        : "border-[#e5e7eb] text-[#6b7280] hover:border-[#74a2b4]/50"
+                    }`}
+                    style={
+                      selectedGuides.includes(g.id)
+                        ? { backgroundColor: g.calendar_color }
+                        : undefined
+                    }
+                  >
+                    {g.name}
+                  </button>
                 ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">Representative Name *</Label>
-            <Input value={form.representative_name} onChange={(e) => setField("representative_name", e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">Contact Info *</Label>
-            <Input value={form.representative_contact} onChange={(e) => setField("representative_contact", e.target.value)} />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-[#6b7280]">Helpers</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {helperOptions.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() =>
+                      setSelectedHelpers((prev) =>
+                        prev.includes(g.id) ? prev.filter((x) => x !== g.id) : [...prev, g.id]
+                      )
+                    }
+                    className={`inline-flex h-8 items-center rounded-full border px-4 text-sm font-medium transition-colors ${
+                      selectedHelpers.includes(g.id)
+                        ? "border-transparent text-white"
+                        : "border-[#e5e7eb] text-[#6b7280] hover:border-[#74a2b4]/50"
+                    }`}
+                    style={
+                      selectedHelpers.includes(g.id)
+                        ? { backgroundColor: g.calendar_color }
+                        : undefined
+                    }
+                  >
+                    {g.name}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Row 2: Group | ERP# | Guides | Helpers */}
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-[200px_140px_1fr_1fr]">
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">Group (Merged)</Label>
-            <Select
-              value={form.group_id || (form.custom_type === "day_tour" ? "__day_tour__" : "__none__")}
-              onValueChange={(v) => setField("group_id", v ?? "")}
-            >
-              <SelectTrigger>
-                <span data-slot="select-value" className="flex flex-1 text-left text-sm">
-                  {optionsLoaded
-                    ? form.group_id
-                      ? (groups.find((g) => g.id === form.group_id)?.group_number ?? <span className="text-muted-foreground">Select...</span>)
-                      : form.custom_type === "day_tour"
-                        ? "☀ Day Tour"
-                        : "♥ Private Group"
-                    : <span className="text-muted-foreground">Loading...</span>}
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__none__">♥ Private Group</SelectItem>
-                <SelectItem value="__day_tour__">☀ Day Tour</SelectItem>
-                {groups.map((g) => (
-                  <SelectItem key={g.id} value={g.id}>{g.group_number}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {form.is_custom && form.start_date && form.tour_type_id && (() => {
-              const [yy, mm, dd] = form.start_date.split("-");
-              const code = tourTypes.find((t) => t.id === form.tour_type_id)?.code || "TOURCODE";
-              const icon = form.custom_type === "day_tour" ? "☀" : "♥";
-              return (
-                <p className="mt-1 text-[11px] font-mono font-medium text-[#74a2b4]">
-                  {icon} BK-{yy.slice(2)}{mm}{dd}-{code}
-                </p>
-              );
-            })()}
+        {/* === RIGHT: Notes column === */}
+        <div className="space-y-3">
+          {/* 行程內容：icon + 單行 input，預設帶入 tour_types.description 為 placeholder
+              客人填了就覆寫，存進 special_notes 的 itinerary 區段 */}
+          <div className="relative">
+            <ClipboardList className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9ca3af]" />
+            <Input
+              className="pl-8"
+              value={form.itinerary_note}
+              onChange={(e) => setField("itinerary_note", e.target.value)}
+              placeholder={
+                tourTypes.find((t) => t.id === form.tour_type_id)?.description?.trim()
+                || "請到主檔 Tour Types 填寫此團型的行程內容"
+              }
+            />
           </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">ERP #</Label>
-            <Input value={form.erp_number} onChange={(e) => setField("erp_number", e.target.value)} />
-          </div>
-          <div className="space-y-1.5 col-span-2 md:col-span-1">
-            <Label className="text-xs font-medium text-[#6b7280]">Guides</Label>
-            <div className="flex flex-wrap gap-1.5">
-              {guideOptions.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  onClick={() =>
-                    setSelectedGuides((prev) =>
-                      prev.includes(g.id) ? prev.filter((x) => x !== g.id) : [...prev, g.id]
-                    )
-                  }
-                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    selectedGuides.includes(g.id)
-                      ? "border-[#74a2b4] bg-[#74a2b4]/10 text-[#74a2b4]"
-                      : "border-[#e5e7eb] text-[#6b7280] hover:border-[#74a2b4]/50"
-                  }`}
-                >
-                  <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ backgroundColor: g.calendar_color }} />
-                  {g.name}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-1.5 col-span-2 md:col-span-1">
-            <Label className="text-xs font-medium text-[#6b7280]">Helpers</Label>
-            <div className="flex flex-wrap gap-1.5">
-              {helperOptions.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  onClick={() =>
-                    setSelectedHelpers((prev) =>
-                      prev.includes(g.id) ? prev.filter((x) => x !== g.id) : [...prev, g.id]
-                    )
-                  }
-                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    selectedHelpers.includes(g.id)
-                      ? "border-[#74a2b4] bg-[#74a2b4]/10 text-[#74a2b4]"
-                      : "border-[#e5e7eb] text-[#6b7280] hover:border-[#74a2b4]/50"
-                  }`}
-                >
-                  {g.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
 
-        {/* Row 3: Notes */}
-        <div className="space-y-1.5">
-          <Label className="text-xs font-medium text-[#6b7280]">Special Notes</Label>
-          <Textarea value={form.special_notes} onChange={(e) => setField("special_notes", e.target.value)} rows={2} />
+          {/* Room Note */}
+          <div className="space-y-1.5">
+            <Label className="text-xs font-medium text-[#6b7280]">Room Note</Label>
+            <Textarea
+              value={form.room_note}
+              onChange={(e) => setField("room_note", e.target.value)}
+              rows={3}
+            />
+          </div>
+
+          {/* Special Note */}
+          <div className="space-y-1.5">
+            <Label className="text-xs font-medium text-[#6b7280]">Special Note</Label>
+            <Textarea
+              value={form.special_note}
+              onChange={(e) => setField("special_note", e.target.value)}
+              rows={3}
+              placeholder="客人特殊需求、過敏、行程備註等"
+            />
+          </div>
         </div>
       </div>
       {!isCancelled && (

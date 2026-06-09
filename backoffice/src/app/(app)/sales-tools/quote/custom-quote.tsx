@@ -459,10 +459,10 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                     onClick={() => toggleCat(cat)}
                     className="flex w-full items-center justify-between bg-muted/50 px-3 py-2 text-left hover:bg-muted"
                   >
-                    <span className="text-xs font-semibold">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
                       <CategoryLabel cat={cat} />
                       {activeCount > 0 && (
-                        <span className="ml-1.5 rounded bg-[#74a2b4] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        <span className="rounded bg-[#74a2b4] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
                           {activeCount}
                         </span>
                       )}
@@ -490,7 +490,7 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                             }`}
                           >
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1">
+                              <div className="flex flex-wrap items-center gap-1">
                                 <span
                                   className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold ${
                                     it.ccy === "TWD"
@@ -506,6 +506,30 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                                     /{it.note}
                                   </span>
                                 )}
+                                {/* 單價（接在名稱後面，一行就好）*/}
+                                <span className="shrink-0 text-[10px] text-muted-foreground">
+                                  {acc ? (
+                                    acc.contractDiscount < 1 ? (
+                                      <>
+                                        <span className="line-through opacity-60">{sym}{Math.round(acc.rawRatePerPax).toLocaleString()}</span>
+                                        <span className="ml-1 rounded bg-cyan-100 px-1 py-0.5 font-semibold text-cyan-800">
+                                          {Math.round(acc.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <>{sym}{Math.round(eff).toLocaleString()}</>
+                                    )
+                                  ) : (
+                                    <>
+                                      {sym}{it.price.toLocaleString()}
+                                      {it.contractDiscount != null && it.contractDiscount < 1 && (
+                                        <span className="ml-1 rounded bg-emerald-100 px-1 py-0.5 font-semibold text-emerald-800">
+                                          {Math.round(it.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
+                                </span>
                                 {acc && (acc.source === "cloudbeds_api" || acc.source === "cloudbeds_cache") && (
                                   <span
                                     className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-semibold text-emerald-800"
@@ -521,29 +545,6 @@ export function CustomQuote({ admin }: { admin: boolean }) {
                                   >
                                     fallback
                                   </span>
-                                )}
-                              </div>
-                              <div className="mt-0.5 text-[10px] text-muted-foreground">
-                                {acc ? (
-                                  acc.contractDiscount < 1 ? (
-                                    <>
-                                      <span className="line-through opacity-60">{sym}{Math.round(acc.rawRatePerPax).toLocaleString()}</span>
-                                      <span className="ml-1 rounded bg-cyan-100 px-1 py-0.5 font-semibold text-cyan-800">
-                                        {Math.round(acc.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <>{sym}{Math.round(eff).toLocaleString()}</>
-                                  )
-                                ) : (
-                                  <>
-                                    {sym}{it.price.toLocaleString()}
-                                    {it.contractDiscount != null && it.contractDiscount < 1 && (
-                                      <span className="ml-1 rounded bg-emerald-100 px-1 py-0.5 font-semibold text-emerald-800">
-                                        {Math.round(it.contractDiscount * 100)}折 → {sym}{Math.round(eff).toLocaleString()}
-                                      </span>
-                                    )}
-                                  </>
                                 )}
                               </div>
                             </div>
@@ -586,41 +587,45 @@ export function CustomQuote({ admin }: { admin: boolean }) {
         </Card>
       ) : (
         <>
-          {presetSnapshot && (
-            <Card className="border-2 border-emerald-300 bg-gradient-to-br from-emerald-50 to-emerald-100">
-              <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          {/* 4 格 2x2 grid：全部白底 + 細邊框 + 置中對齊，只用「數字顏色」區別語意 */}
+          <div className="grid gap-3 md:grid-cols-2">
+            {/* ── 套餐原牌價（中性 slate）── */}
+            {presetSnapshot ? (
+              <Card className="border border-slate-200 bg-white">
+                <CardContent className="py-4 text-center">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     套餐原牌價（每人）
                   </div>
-                  <div className="text-2xl font-extrabold tracking-tight text-emerald-800">
+                  <div className="my-1 text-4xl font-extrabold tracking-tight text-slate-700">
                     NT$ {presetSnapshot.priceTWD.toLocaleString()}
                   </div>
-                  <div className="text-xs text-emerald-700">≈ ₱ {toPhp(presetSnapshot.priceTWD).toLocaleString()}</div>
-                </div>
-                <div className="text-xs leading-relaxed text-emerald-900">
-                  <div>以此價成交：</div>
-                  <div>
-                    毛利率（不含攤分） <span className="font-bold">{(presetSnapshot.grossMargin * 100).toFixed(1)}%</span>
+                  <div className="text-sm font-semibold text-slate-500">≈ ₱ {toPhp(presetSnapshot.priceTWD).toLocaleString()}</div>
+                  <div className="mt-1 text-xs text-slate-500">
+                    毛利率 <span className="font-semibold text-slate-700">{(presetSnapshot.grossMargin * 100).toFixed(1)}%</span>
+                    {" · "}
+                    淨利率 <span className="font-semibold text-slate-700">{(presetSnapshot.netMargin * 100).toFixed(1)}%</span>
                   </div>
-                  <div>
-                    淨利率（含攤分） <span className="font-bold">{(presetSnapshot.netMargin * 100).toFixed(1)}%</span>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          )}
-          <div className="grid gap-3 md:grid-cols-2">
-            <Card className="border-2 border-[#74a2b4] bg-gradient-to-br from-cyan-50 to-cyan-100">
+                </CardContent>
+              </Card>
+            ) : (
+              <Card className="border border-dashed border-slate-200 bg-white">
+                <CardContent className="flex items-center justify-center py-8 text-xs text-slate-400">
+                  選一個套餐基底即可看「原牌價」
+                </CardContent>
+              </Card>
+            )}
+
+            {/* ── 建議售價（brand teal，主要推薦）── */}
+            <Card className="border border-slate-200 bg-white">
               <CardContent className="py-4 text-center">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   建議售價（每人）
                 </div>
-                <div className="my-1 text-4xl font-extrabold tracking-tight text-[#0e7490]">
+                <div className="my-1 text-4xl font-extrabold tracking-tight text-[#0284c7]">
                   NT$ {result.suggested.toLocaleString()}
                 </div>
-                <div className="text-xs text-[#0e7490]/80">≈ ₱ {toPhp(result.suggested).toLocaleString()}</div>
-                <div className="mt-0.5 text-xs text-muted-foreground">
+                <div className="text-sm font-semibold text-slate-500">≈ ₱ {toPhp(result.suggested).toLocaleString()}</div>
+                <div className="mt-1 text-xs text-slate-500">
                   整團 NT$ {(result.suggested * pax).toLocaleString()} · {pax} 人 ·{" "}
                   {presetTargetMargin != null
                     ? `對齊套餐 ${Math.round(result.targetMargin * 100)}% 目標毛利`
@@ -629,110 +634,92 @@ export function CustomQuote({ admin }: { admin: boolean }) {
               </CardContent>
             </Card>
 
-            <Card className="border-2 border-amber-300 bg-gradient-to-br from-amber-50 to-amber-100">
+            {/* ── 最低能報（amber 警示）── */}
+            <Card className="border border-slate-200 bg-white">
               <CardContent className="py-4 text-center">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   最低能報（每人）
                 </div>
                 <div className="my-1 text-4xl font-extrabold tracking-tight text-amber-700">
                   NT$ {result.minPrice.toLocaleString()}
                 </div>
-                <div className="text-xs text-amber-700/80">≈ ₱ {toPhp(result.minPrice).toLocaleString()}</div>
-                <div className="mt-0.5 flex items-center justify-center gap-1 text-xs text-amber-800">
+                <div className="text-sm font-semibold text-slate-500">≈ ₱ {toPhp(result.minPrice).toLocaleString()}</div>
+                <div className="mt-1 flex items-center justify-center gap-1 text-xs text-amber-700">
                   <AlertTriangle className="h-3 w-3" />
                   低於此會虧錢，請先請示主管
                 </div>
               </CardContent>
             </Card>
-          </div>
 
-          {/* 客服手動填的最終報價金額 (複製報價單時用這個, 沒填就 fallback 用建議售價) */}
-          <Card className="border-2 border-[#6b46c1] bg-gradient-to-br from-violet-50 to-purple-50">
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3">
-              <div className="flex items-center gap-3">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    最終報價金額（每人）
-                  </div>
-                  <div className="text-[10px] text-muted-foreground">給客戶看的最後價；空白就用建議售價</div>
+            {/* ── 最終報價（input 區，置中）── */}
+            <Card className="border border-slate-200 bg-white">
+              <CardContent className="py-4 text-center">
+                <div className="text-base font-bold text-slate-800">
+                  最終報價金額（每人）
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="my-2 flex items-center justify-center gap-1.5">
                   {/* 幣別切換: TWD / PHP */}
-                  <div className="flex overflow-hidden rounded-md border border-[#6b46c1]/40 text-[11px]">
+                  <div className="flex overflow-hidden rounded-md border border-slate-200 text-[11px]">
                     <button
                       type="button"
                       onClick={() => {
                         if (finalPriceCurrency === "PHP" && finalPrice != null) {
-                          // PHP → TWD: 把目前 PHP 值換算成 TWD
                           setFinalPrice(Math.round(finalPrice * DEFAULTS.rate));
                         }
                         setFinalPriceCurrency("TWD");
                       }}
-                      className={`px-2 py-1 ${finalPriceCurrency === "TWD" ? "bg-[#6b46c1] text-white" : "bg-white text-[#6b46c1]"}`}
-                    >NT$</button>
+                      className={`px-2 py-1 ${finalPriceCurrency === "TWD" ? "bg-[#74a2b4] text-white" : "bg-white text-slate-500"}`}
+                    >TWD</button>
                     <button
                       type="button"
                       onClick={() => {
                         if (finalPriceCurrency === "TWD" && finalPrice != null) {
-                          // TWD → PHP: 把目前 TWD 值換算成 PHP
                           setFinalPrice(Math.round(finalPrice / DEFAULTS.rate));
                         }
                         setFinalPriceCurrency("PHP");
                       }}
-                      className={`px-2 py-1 ${finalPriceCurrency === "PHP" ? "bg-[#6b46c1] text-white" : "bg-white text-[#6b46c1]"}`}
-                    >₱</button>
+                      className={`px-2 py-1 ${finalPriceCurrency === "PHP" ? "bg-[#74a2b4] text-white" : "bg-white text-slate-500"}`}
+                    >PHP</button>
                   </div>
                   <NumberInput
                     min={0}
                     value={finalPrice ?? 0}
                     onChange={(n) => setFinalPrice(n > 0 ? n : null)}
-                    className="h-9 w-28 text-right text-lg font-bold"
+                    className="h-9 w-32 text-right text-xl font-extrabold text-[#3b5b6e]"
                   />
+                </div>
+                <div className="flex justify-center">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     onClick={() => setFinalPrice(finalPriceCurrency === "PHP" ? toPhp(result.suggested) : result.suggested)}
-                    className="h-8 px-2 text-[10px]"
+                    className="h-7 px-2 text-[10px]"
                   >
                     用建議價
                   </Button>
-                  {finalPrice != null && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setFinalPrice(null)}
-                      className="h-8 px-2 text-[10px] text-muted-foreground"
-                    >
-                      清空
-                    </Button>
-                  )}
                 </div>
-              </div>
-              {finalPriceTWD != null && finalPriceTWD > 0 && (
-                <div className="text-xs leading-relaxed text-[#5b21b6]">
-                  <div>
-                    每人 NT$ {Math.round(finalPriceTWD).toLocaleString()} / ₱ {toPhp(finalPriceTWD).toLocaleString()}
-                  </div>
-                  <div>
-                    整團 NT$ {Math.round(finalPriceTWD * pax).toLocaleString()} / ₱ {toPhp(finalPriceTWD * pax).toLocaleString()}
-                  </div>
-                  <div>
-                    此價毛利率 <span className="font-bold">{(((finalPriceTWD - result.cost.totalTWD) / finalPriceTWD) * 100).toFixed(1)}%</span>
-                    {" · "}
-                    淨利率 <span className="font-bold">{(((finalPriceTWD - result.cost.totalTWD - result.opexPP) / finalPriceTWD) * 100).toFixed(1)}%</span>
-                  </div>
-                  {finalPriceTWD < result.minPrice && (
-                    <div className="text-red-600 font-semibold flex items-center gap-1 mt-0.5">
-                      <AlertTriangle className="h-3 w-3" />
-                      低於最低能報 NT$ {result.minPrice.toLocaleString()}, 會虧錢!
+                {finalPriceTWD != null && finalPriceTWD > 0 && (
+                  <div className="mt-2 text-xs text-slate-500">
+                    <div>
+                      整團 NT$ {Math.round(finalPriceTWD * pax).toLocaleString()} / ₱ {toPhp(finalPriceTWD * pax).toLocaleString()}
                     </div>
-                  )}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                    <div>
+                      毛利率 <span className="font-semibold text-slate-700">{(((finalPriceTWD - result.cost.totalTWD) / finalPriceTWD) * 100).toFixed(1)}%</span>
+                      {" · "}
+                      淨利率 <span className="font-semibold text-slate-700">{(((finalPriceTWD - result.cost.totalTWD - result.opexPP) / finalPriceTWD) * 100).toFixed(1)}%</span>
+                    </div>
+                    {finalPriceTWD < result.minPrice && (
+                      <div className="mt-0.5 flex items-center justify-center gap-1 font-semibold text-red-600">
+                        <AlertTriangle className="h-3 w-3" />
+                        低於最低能報 NT$ {result.minPrice.toLocaleString()}，會虧錢！
+                      </div>
+                    )}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
 
           {admin && (
             <>
