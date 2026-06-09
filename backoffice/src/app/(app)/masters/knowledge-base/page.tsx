@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, Fragment } from "react";
-import { Trash2, Pencil, Save, GripVertical, Check, X as XIcon } from "lucide-react";
+import { Trash2, Pencil, Save, GripVertical, Check, X as XIcon, Sparkles } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -107,6 +107,39 @@ export default function KnowledgeBasePage() {
 
   // --- FAQ 圖片上傳 ---
   const [uploadingImage, setUploadingImage] = useState(false);
+
+  // --- AI 建議 keywords ---
+  const [suggestingKeywords, setSuggestingKeywords] = useState(false);
+
+  async function handleSuggestKeywords() {
+    if (!editing?.question || !editing?.answer) {
+      toast.error("請先填寫 Question 跟 Answer");
+      return;
+    }
+    setSuggestingKeywords(true);
+    try {
+      const res = await fetch("/api/kb/suggest-keywords", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: editing.question,
+          answer: editing.answer,
+          category: editing.category,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "AI 失敗");
+      // 合併現有 keywords + AI 建議的，去重
+      const existing = keywordsInput.split(",").map((k) => k.trim()).filter(Boolean);
+      const merged = Array.from(new Set([...existing, ...data.keywords]));
+      setKeywordsInput(merged.join(", "));
+      toast.success(`AI 建議了 ${data.keywords.length} 個 keywords`);
+    } catch (err: any) {
+      toast.error(err?.message || "AI 建議失敗");
+    } finally {
+      setSuggestingKeywords(false);
+    }
+  }
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -706,14 +739,14 @@ export default function KnowledgeBasePage() {
 
       {/* Article Edit/Create Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="flex max-h-[90vh] max-w-lg flex-col">
           <DialogHeader>
             <DialogTitle>
               {(editing as any)?.id ? "Edit Article" : "New Article"}
             </DialogTitle>
           </DialogHeader>
           {editing && (
-            <div className="space-y-4 py-2">
+            <div className="-mr-2 flex-1 space-y-4 overflow-y-auto pr-2 py-2">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>Category</Label>
@@ -751,22 +784,47 @@ export default function KnowledgeBasePage() {
                 />
               </div>
               <div className="space-y-2">
-                <Label>Answer</Label>
+                <div className="flex items-center justify-between">
+                  <Label>Answer</Label>
+                  {(() => {
+                    const len = (editing.answer || "").length;
+                    const over = len > 150;
+                    return (
+                      <span className={`text-xs ${over ? "font-semibold text-red-600" : "text-[#9ca3af]"}`}>
+                        {len} / 150
+                      </span>
+                    );
+                  })()}
+                </div>
                 <Textarea
                   placeholder="完整回答內容..."
                   className="min-h-[150px]"
+                  maxLength={150}
                   value={editing.answer || ""}
                   onChange={(e) => handleChange("answer", e.target.value)}
                 />
               </div>
               <div className="space-y-2">
-                <Label>Keywords</Label>
+                <div className="flex items-center justify-between">
+                  <Label>Keywords</Label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSuggestKeywords}
+                    disabled={suggestingKeywords}
+                    className="h-7 gap-1 px-2 text-[11px]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    {suggestingKeywords ? "AI 思考中..." : "AI 建議"}
+                  </Button>
+                </div>
                 <Input
                   placeholder="逗號分隔，如：行程, 團, tour, 玩什麼"
                   value={keywordsInput}
                   onChange={(e) => setKeywordsInput(e.target.value)}
                 />
-                <p className="text-xs text-[#9ca3af]">用於快速比對使用者訊息，多個關鍵字用逗號分隔</p>
+                <p className="text-xs text-[#9ca3af]">用於快速比對使用者訊息，多個關鍵字用逗號分隔。可按「AI 建議」自動補（會跟現有 keywords 合併去重）</p>
               </div>
               <div className="space-y-2">
                 <Label>圖片附件 <span className="text-xs font-normal text-[#9ca3af]">（AI 回答此題時會一併傳給客人）</span></Label>
