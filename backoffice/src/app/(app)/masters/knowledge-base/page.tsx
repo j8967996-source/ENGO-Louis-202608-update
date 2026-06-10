@@ -58,6 +58,16 @@ interface KBCandidate {
   created_at: string;
 }
 
+// 公司不開放期間（休息日 / 颱風 / 大型整修等）
+// AI 客服查詢時會 short-circuit，命中就回「休息中」
+interface BlackoutPeriod {
+  id: string;
+  start_date: string;
+  end_date: string;
+  reason: string;
+  active: boolean;
+}
+
 const CATEGORIES = [
   { value: "行程", label: "行程" },
   { value: "交通", label: "交通" },
@@ -107,6 +117,62 @@ export default function KnowledgeBasePage() {
 
   // --- FAQ 圖片上傳 ---
   const [uploadingImage, setUploadingImage] = useState(false);
+
+  // --- 公司不開放期間 ---
+  const [blackouts, setBlackouts] = useState<BlackoutPeriod[]>([]);
+  const [editingBlackout, setEditingBlackout] = useState<Partial<BlackoutPeriod> | null>(null);
+  const [blackoutDialogOpen, setBlackoutDialogOpen] = useState(false);
+  const [savingBlackout, setSavingBlackout] = useState(false);
+
+  function openNewBlackout() {
+    setEditingBlackout({ start_date: "", end_date: "", reason: "", active: true });
+    setBlackoutDialogOpen(true);
+  }
+
+  function openEditBlackout(b: BlackoutPeriod) {
+    setEditingBlackout({ ...b });
+    setBlackoutDialogOpen(true);
+  }
+
+  async function handleSaveBlackout() {
+    if (!editingBlackout?.start_date || !editingBlackout?.end_date || !editingBlackout?.reason) {
+      toast.error("請填寫起訖日期跟原因");
+      return;
+    }
+    if (editingBlackout.end_date < editingBlackout.start_date) {
+      toast.error("結束日不能比起始日早");
+      return;
+    }
+    setSavingBlackout(true);
+    const { id, ...rest } = editingBlackout as BlackoutPeriod;
+    const error = id
+      ? (await supabase.from("system_blackout_periods").update(rest).eq("id", id)).error
+      : (await supabase.from("system_blackout_periods").insert(rest)).error;
+    if (error) toast.error(error.message);
+    else {
+      toast.success(id ? "已更新" : "已新增");
+      setBlackoutDialogOpen(false);
+      setEditingBlackout(null);
+      fetchData();
+    }
+    setSavingBlackout(false);
+  }
+
+  async function handleDeleteBlackout(b: BlackoutPeriod) {
+    if (!confirm(`確定刪除 ${b.start_date}~${b.end_date}（${b.reason}）？`)) return;
+    const { error } = await supabase.from("system_blackout_periods").delete().eq("id", b.id);
+    if (error) toast.error(error.message);
+    else { toast.success("已刪除"); fetchData(); }
+  }
+
+  async function handleToggleBlackoutActive(b: BlackoutPeriod) {
+    const { error } = await supabase
+      .from("system_blackout_periods")
+      .update({ active: !b.active })
+      .eq("id", b.id);
+    if (error) toast.error(error.message);
+    else fetchData();
+  }
 
   // --- AI 建議 keywords ---
   const [suggestingKeywords, setSuggestingKeywords] = useState(false);
@@ -169,7 +235,7 @@ export default function KnowledgeBasePage() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [settingsRes, articlesRes, aiConfigRes, candidatesRes] = await Promise.all([
+    const [settingsRes, articlesRes, aiConfigRes, candidatesRes, blackoutsRes] = await Promise.all([
       supabase.from("kb_settings").select("*").limit(1).single(),
       supabase.from("kb_articles").select("*").order("sort_order", { ascending: true }),
       supabase.from("ai_config").select("id, human_keywords, ai_resume_keywords, skip_exact_keywords, notify_group_id").limit(1).single(),
@@ -179,6 +245,10 @@ export default function KnowledgeBasePage() {
         .eq("status", "pending")
         .order("created_at", { ascending: false })
         .limit(100),
+      supabase
+        .from("system_blackout_periods")
+        .select("id, start_date, end_date, reason, active")
+        .order("start_date", { ascending: true }),
     ]);
     if (settingsRes.data) {
       setSettings(settingsRes.data as KBSettings);
@@ -199,6 +269,7 @@ export default function KnowledgeBasePage() {
     }
     setArticles((articlesRes.data as KBArticle[]) || []);
     setCandidates((candidatesRes.data as KBCandidate[]) || []);
+    setBlackouts((blackoutsRes.data as BlackoutPeriod[]) || []);
     setLoading(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -569,6 +640,71 @@ export default function KnowledgeBasePage() {
         </div>
       </div>
 
+      {/* ===== 公司不開放期間 Section ===== */}
+      <div className="rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm shadow-black/[0.03]">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-[#111827]">公司不開放期間</h2>
+            <p className="text-xs text-[#6b7280]">休息日 / 颱風 / 整修等。客人查詢這些日期時 AI 會直接回「休息中」，不推任何方案。</p>
+          </div>
+          <Button onClick={openNewBlackout} size="sm" className="gap-1.5">
+            + 新增
+          </Button>
+        </div>
+        {blackouts.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-[#e5e7eb] bg-[#f9fafb] px-4 py-6 text-center text-xs text-[#9ca3af]">
+            目前沒有任何不開放期間
+          </p>
+        ) : (
+          <div className="overflow-hidden rounded-lg border border-[#e5e7eb]">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-[140px]">起始日</TableHead>
+                  <TableHead className="w-[140px]">結束日</TableHead>
+                  <TableHead>原因</TableHead>
+                  <TableHead className="w-[90px]">狀態</TableHead>
+                  <TableHead className="w-[100px]" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {blackouts.map((b) => (
+                  <TableRow key={b.id} className={!b.active ? "opacity-50" : ""}>
+                    <TableCell className="text-sm font-medium">{b.start_date}</TableCell>
+                    <TableCell className="text-sm font-medium">{b.end_date}</TableCell>
+                    <TableCell className="text-sm">{b.reason}</TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={b.active ? "default" : "secondary"}
+                        className="cursor-pointer"
+                        onClick={() => handleToggleBlackoutActive(b)}
+                      >
+                        {b.active ? "啟用" : "停用"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="sm" onClick={() => openEditBlackout(b)}>
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-red-400 hover:bg-red-50 hover:text-red-600"
+                          onClick={() => handleDeleteBlackout(b)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </div>
+
       {/* ===== FAQ Candidates Section (待審核) ===== */}
       {candidates.length > 0 && (
         <div className="rounded-xl border border-amber-200 bg-amber-50/30 p-5 shadow-sm shadow-black/[0.03]">
@@ -904,6 +1040,52 @@ export default function KnowledgeBasePage() {
             </Button>
             <Button onClick={handleSaveArticle} disabled={saving}>
               {saving ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 公司不開放期間 Edit Dialog */}
+      <Dialog open={blackoutDialogOpen} onOpenChange={setBlackoutDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{(editingBlackout as any)?.id ? "編輯不開放期間" : "新增不開放期間"}</DialogTitle>
+          </DialogHeader>
+          {editingBlackout && (
+            <div className="space-y-4 py-2">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label>起始日</Label>
+                  <Input
+                    type="date"
+                    value={editingBlackout.start_date || ""}
+                    onChange={(e) => setEditingBlackout({ ...editingBlackout, start_date: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>結束日</Label>
+                  <Input
+                    type="date"
+                    value={editingBlackout.end_date || ""}
+                    onChange={(e) => setEditingBlackout({ ...editingBlackout, end_date: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label>原因</Label>
+                <Input
+                  placeholder="例：公司休息、颱風暫停、整修"
+                  value={editingBlackout.reason || ""}
+                  onChange={(e) => setEditingBlackout({ ...editingBlackout, reason: e.target.value })}
+                />
+                <p className="text-xs text-[#9ca3af]">AI 會把這段文字夾進回覆給客人。建議簡短明確。</p>
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBlackoutDialogOpen(false)}>Cancel</Button>
+            <Button onClick={handleSaveBlackout} disabled={savingBlackout}>
+              {savingBlackout ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>
