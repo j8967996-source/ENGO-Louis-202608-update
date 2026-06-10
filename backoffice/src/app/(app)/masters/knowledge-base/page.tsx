@@ -825,10 +825,10 @@ export default function KnowledgeBasePage() {
                   <Label>Answer</Label>
                   {(() => {
                     const len = (editing.answer || "").length;
-                    const over = len > 150;
+                    const over = len > 200;
                     return (
                       <span className={`text-xs ${over ? "font-semibold text-red-600" : "text-[#9ca3af]"}`}>
-                        {len} / 150
+                        {len} / 200
                       </span>
                     );
                   })()}
@@ -836,7 +836,7 @@ export default function KnowledgeBasePage() {
                 <Textarea
                   placeholder="完整回答內容..."
                   className="min-h-[150px]"
-                  maxLength={150}
+                  maxLength={200}
                   value={editing.answer || ""}
                   onChange={(e) => handleChange("answer", e.target.value)}
                 />
