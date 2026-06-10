@@ -111,6 +111,32 @@ export default function KnowledgeBasePage() {
   // --- AI 建議 keywords ---
   const [suggestingKeywords, setSuggestingKeywords] = useState(false);
 
+  // --- Prompt Preview ---
+  const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
+  const [previewTestMessage, setPreviewTestMessage] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewSections, setPreviewSections] = useState<{ title: string; source: string; content: string }[]>([]);
+  const [previewStats, setPreviewStats] = useState<{ totalChars: number; filteredArticles: number; totalArticles: number } | null>(null);
+
+  async function handlePreviewPrompt() {
+    setPreviewLoading(true);
+    try {
+      const res = await fetch("/api/kb/preview-prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userMessage: previewTestMessage }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Preview 失敗");
+      setPreviewSections(data.sections);
+      setPreviewStats(data.stats);
+    } catch (err: any) {
+      toast.error(err?.message || "Preview 失敗");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
   async function handleSuggestKeywords() {
     if (!editing?.question || !editing?.answer) {
       toast.error("請先填寫 Question 跟 Answer");
@@ -404,15 +430,26 @@ export default function KnowledgeBasePage() {
             <h2 className="text-sm font-semibold text-[#111827]">System Prompt</h2>
             <p className="text-xs text-[#6b7280]">AI 角色設定、語氣、行為規則。此內容會作為每次對話的系統指令。</p>
           </div>
-          <Button
-            onClick={handleSavePrompt}
-            disabled={savingPrompt || !promptChanged}
-            size="sm"
-            className="gap-1.5"
-          >
-            <Save className="h-3.5 w-3.5" />
-            {savingPrompt ? "Saving..." : "Save"}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              onClick={() => setPreviewDialogOpen(true)}
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Preview Prompt
+            </Button>
+            <Button
+              onClick={handleSavePrompt}
+              disabled={savingPrompt || !promptChanged}
+              size="sm"
+              className="gap-1.5"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {savingPrompt ? "Saving..." : "Save"}
+            </Button>
+          </div>
         </div>
         <Textarea
           value={promptDraft}
@@ -867,6 +904,70 @@ export default function KnowledgeBasePage() {
             </Button>
             <Button onClick={handleSaveArticle} disabled={saving}>
               {saving ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Prompt Preview Dialog */}
+      <Dialog
+        open={previewDialogOpen}
+        onOpenChange={(open) => {
+          setPreviewDialogOpen(open);
+          if (open) handlePreviewPrompt();
+        }}
+      >
+        <DialogContent className="flex max-h-[90vh] max-w-3xl flex-col">
+          <DialogHeader>
+            <DialogTitle>Prompt Preview — AI 實際收到什麼</DialogTitle>
+          </DialogHeader>
+
+          <div className="flex items-center gap-2 border-b pb-3">
+            <Input
+              placeholder="（可選）輸入測試訊息，例如「機票多少錢」"
+              value={previewTestMessage}
+              onChange={(e) => setPreviewTestMessage(e.target.value)}
+              className="text-sm"
+            />
+            <Button
+              onClick={handlePreviewPrompt}
+              disabled={previewLoading}
+              size="sm"
+            >
+              {previewLoading ? "Loading..." : "重新組裝"}
+            </Button>
+          </div>
+
+          {previewStats && (
+            <div className="rounded-md bg-[#f9fafb] px-3 py-2 text-xs text-[#374151]">
+              <span className="font-semibold">總長度：</span> {previewStats.totalChars.toLocaleString()} 字
+              {" · "}
+              <span className="font-semibold">FAQ：</span> {previewStats.filteredArticles} / {previewStats.totalArticles} 條
+              {previewTestMessage && previewStats.filteredArticles < previewStats.totalArticles && (
+                <span className="ml-2 text-[#74a2b4]">（已用 keyword filter 篩選）</span>
+              )}
+            </div>
+          )}
+
+          <div className="flex-1 space-y-3 overflow-y-auto py-2">
+            {previewSections.length === 0 && !previewLoading && (
+              <p className="text-center text-sm text-[#9ca3af]">按上方「重新組裝」開始</p>
+            )}
+            {previewSections.map((s, i) => (
+              <details key={i} className="rounded-lg border border-[#e5e7eb]" open={i < 3}>
+                <summary className="cursor-pointer bg-[#f9fafb] px-3 py-2 text-sm font-semibold text-[#111827] hover:bg-[#f3f4f6]">
+                  {s.title}
+                  <span className="ml-2 text-[10px] font-normal text-[#9ca3af]">{s.source}</span>
+                  <span className="ml-2 text-[10px] font-normal text-[#9ca3af]">· {s.content.length} 字</span>
+                </summary>
+                <pre className="whitespace-pre-wrap px-3 py-2 text-xs text-[#374151] font-mono leading-relaxed">{s.content}</pre>
+              </details>
+            ))}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPreviewDialogOpen(false)}>
+              關閉
             </Button>
           </DialogFooter>
         </DialogContent>
