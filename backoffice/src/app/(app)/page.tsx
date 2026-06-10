@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { naturalSortByCode } from "@/lib/natural-sort";
 import { toDateStr, todayPH } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -119,7 +120,7 @@ export default function CalendarPage() {
 
   useEffect(() => {
     supabase.from("guides").select("id, name, calendar_color").eq("active", true).then(({ data }) => setGuides(data || []));
-    supabase.from("tour_types").select("id, code, name").eq("active", true).order("code").then(({ data }) => setTourTypes(data || []));
+    supabase.from("tour_types").select("id, code, name").eq("active", true).order("code").then(({ data }) => setTourTypes(naturalSortByCode(data || [])));
   }, []);
 
   // Close popovers on outside click

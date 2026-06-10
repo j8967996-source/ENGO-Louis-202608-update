@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { naturalSortByCode } from "@/lib/natural-sort";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -66,8 +67,8 @@ export default function TemplatesPage() {
       supabase.from("tour_types").select("id, code, name").eq("active", true).order("code"),
       supabase.from("service_items").select("id, code, name, unit_type").eq("active", true).order("code"),
     ]).then(([ttRes, siRes]) => {
-      setTourTypes(ttRes.data || []);
-      setServiceItems(siRes.data || []);
+      setTourTypes(naturalSortByCode(ttRes.data || []));
+      setServiceItems(naturalSortByCode(siRes.data || []));
     });
   }, []);
 

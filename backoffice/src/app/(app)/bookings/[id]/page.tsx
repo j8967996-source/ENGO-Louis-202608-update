@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Trash2, ChevronDown, ClipboardList, Receipt, FileText, CalendarCheck, Wallet, Tag } from "lucide-react";
+import { Trash2, ChevronDown, ClipboardList, Receipt, FileText, CalendarCheck, Wallet, Package } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
 import { useUserMap } from "@/lib/use-user-map";
@@ -771,10 +771,10 @@ export default function BookingDetailPage() {
         <Tabs defaultValue="orders" className="space-y-4">
           <TabsList>
             <TabsTrigger value="orders" className="flex items-center gap-1.5">
-              <ClipboardList className="h-3.5 w-3.5" />Orders
+              <Package className="h-3.5 w-3.5" />Orders
             </TabsTrigger>
             <TabsTrigger value="quotation" className="flex items-center gap-1.5">
-              <Tag className="h-3.5 w-3.5" />Quotation
+              <ClipboardList className="h-3.5 w-3.5" />Itinerary
             </TabsTrigger>
             <TabsTrigger value="folio" className="flex items-center gap-1.5">
               <Receipt className="h-3.5 w-3.5" />Folio

@@ -1,6 +1,6 @@
 // 角色定義 + 路由權限 map
 // 注意: 這只是 Next.js 層的擋牆, RLS 還沒做, service_role key 可繞過
-export const ROLES = ["admin", "tour_guide", "customer_service", "accountant"] as const;
+export const ROLES = ["admin", "tour_guide", "customer_service", "accountant", "viewer"] as const;
 export type Role = (typeof ROLES)[number];
 
 // 給選單顯示用的標籤
@@ -9,24 +9,26 @@ export const ROLE_LABELS: Record<Role, string> = {
   tour_guide: "Tour Guide",
   customer_service: "Customer Service",
   accountant: "Accountant",
+  viewer: "View Only",
 };
 
 // 各路徑前綴允許的角色 (前綴比對, 越長越優先)
 // 沒列到的路徑視為「全部已登入者都能進」(例: 首頁 /, /bookings)
+// viewer 全部可進但不在任何 ACTION_RULES 裡 → 自然就是純讀
 const ROUTE_RULES: { prefix: string; allowed: Role[] }[] = [
   // Masters: 細部規則先列, 越長越優先
-  { prefix: "/masters/users",          allowed: ["admin", "tour_guide", "customer_service", "accountant"] },
-  { prefix: "/masters/guides",         allowed: ["admin", "tour_guide"] },
-  { prefix: "/masters/ai-models",      allowed: ["admin"] },
-  { prefix: "/masters/knowledge-base", allowed: ["admin", "customer_service"] },
+  { prefix: "/masters/users",          allowed: ["admin", "tour_guide", "customer_service", "accountant", "viewer"] },
+  { prefix: "/masters/guides",         allowed: ["admin", "tour_guide", "viewer"] },
+  { prefix: "/masters/ai-models",      allowed: ["admin", "viewer"] },
+  { prefix: "/masters/knowledge-base", allowed: ["admin", "customer_service", "viewer"] },
   // 其他 masters (tour-types, service-items, pricing, transaction-codes, vendors, hotels, cost-types, templates)
-  { prefix: "/masters",                allowed: ["admin", "accountant"] },
-  { prefix: "/bills",                  allowed: ["admin", "tour_guide", "accountant"] },
-  { prefix: "/reconciliation",         allowed: ["admin", "accountant"] },
+  { prefix: "/masters",                allowed: ["admin", "accountant", "viewer"] },
+  { prefix: "/bills",                  allowed: ["admin", "tour_guide", "accountant", "viewer"] },
+  { prefix: "/reconciliation",         allowed: ["admin", "accountant", "viewer"] },
   // Chat Management: 全角色都能進
-  { prefix: "/chat-management",        allowed: ["admin", "tour_guide", "customer_service", "accountant"] },
-  { prefix: "/groups",                 allowed: ["admin", "tour_guide", "customer_service"] },
-  { prefix: "/sales-tools",            allowed: ["admin", "customer_service", "accountant"] },
+  { prefix: "/chat-management",        allowed: ["admin", "tour_guide", "customer_service", "accountant", "viewer"] },
+  { prefix: "/groups",                 allowed: ["admin", "tour_guide", "customer_service", "viewer"] },
+  { prefix: "/sales-tools",            allowed: ["admin", "customer_service", "accountant", "viewer"] },
 ];
 
 export function canAccessPath(role: Role | null | undefined, pathname: string): boolean {

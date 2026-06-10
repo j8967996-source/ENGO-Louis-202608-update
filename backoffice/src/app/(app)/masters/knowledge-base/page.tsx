@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, Fragment } from "react";
-import { Trash2, Pencil, Save, GripVertical, Check, X as XIcon } from "lucide-react";
+import { Trash2, Pencil, Save, GripVertical, Check, X as XIcon, Sparkles } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,6 +58,16 @@ interface KBCandidate {
   created_at: string;
 }
 
+// 公司不開放期間（休息日 / 颱風 / 大型整修等）
+// AI 客服查詢時會 short-circuit，命中就回「休息中」
+interface BlackoutPeriod {
+  id: string;
+  start_date: string;
+  end_date: string;
+  reason: string;
+  active: boolean;
+}
+
 const CATEGORIES = [
   { value: "行程", label: "行程" },
   { value: "交通", label: "交通" },
@@ -108,9 +118,124 @@ export default function KnowledgeBasePage() {
   // --- FAQ 圖片上傳 ---
   const [uploadingImage, setUploadingImage] = useState(false);
 
+  // --- 公司不開放期間 ---
+  const [blackouts, setBlackouts] = useState<BlackoutPeriod[]>([]);
+  const [editingBlackout, setEditingBlackout] = useState<Partial<BlackoutPeriod> | null>(null);
+  const [blackoutDialogOpen, setBlackoutDialogOpen] = useState(false);
+  const [savingBlackout, setSavingBlackout] = useState(false);
+
+  function openNewBlackout() {
+    setEditingBlackout({ start_date: "", end_date: "", reason: "", active: true });
+    setBlackoutDialogOpen(true);
+  }
+
+  function openEditBlackout(b: BlackoutPeriod) {
+    setEditingBlackout({ ...b });
+    setBlackoutDialogOpen(true);
+  }
+
+  async function handleSaveBlackout() {
+    if (!editingBlackout?.start_date || !editingBlackout?.end_date || !editingBlackout?.reason) {
+      toast.error("請填寫起訖日期跟原因");
+      return;
+    }
+    if (editingBlackout.end_date < editingBlackout.start_date) {
+      toast.error("結束日不能比起始日早");
+      return;
+    }
+    setSavingBlackout(true);
+    const { id, ...rest } = editingBlackout as BlackoutPeriod;
+    const error = id
+      ? (await supabase.from("system_blackout_periods").update(rest).eq("id", id)).error
+      : (await supabase.from("system_blackout_periods").insert(rest)).error;
+    if (error) toast.error(error.message);
+    else {
+      toast.success(id ? "已更新" : "已新增");
+      setBlackoutDialogOpen(false);
+      setEditingBlackout(null);
+      fetchData();
+    }
+    setSavingBlackout(false);
+  }
+
+  async function handleDeleteBlackout(b: BlackoutPeriod) {
+    if (!confirm(`確定刪除 ${b.start_date}~${b.end_date}（${b.reason}）？`)) return;
+    const { error } = await supabase.from("system_blackout_periods").delete().eq("id", b.id);
+    if (error) toast.error(error.message);
+    else { toast.success("已刪除"); fetchData(); }
+  }
+
+  async function handleToggleBlackoutActive(b: BlackoutPeriod) {
+    const { error } = await supabase
+      .from("system_blackout_periods")
+      .update({ active: !b.active })
+      .eq("id", b.id);
+    if (error) toast.error(error.message);
+    else fetchData();
+  }
+
+  // --- AI 建議 keywords ---
+  const [suggestingKeywords, setSuggestingKeywords] = useState(false);
+
+  // --- Prompt Preview ---
+  const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
+  const [previewTestMessage, setPreviewTestMessage] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewSections, setPreviewSections] = useState<{ title: string; source: string; content: string }[]>([]);
+  const [previewStats, setPreviewStats] = useState<{ totalChars: number; filteredArticles: number; totalArticles: number } | null>(null);
+
+  async function handlePreviewPrompt() {
+    setPreviewLoading(true);
+    try {
+      const res = await fetch("/api/kb/preview-prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userMessage: previewTestMessage }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Preview 失敗");
+      setPreviewSections(data.sections);
+      setPreviewStats(data.stats);
+    } catch (err: any) {
+      toast.error(err?.message || "Preview 失敗");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function handleSuggestKeywords() {
+    if (!editing?.question || !editing?.answer) {
+      toast.error("請先填寫 Question 跟 Answer");
+      return;
+    }
+    setSuggestingKeywords(true);
+    try {
+      const res = await fetch("/api/kb/suggest-keywords", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: editing.question,
+          answer: editing.answer,
+          category: editing.category,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "AI 失敗");
+      // 合併現有 keywords + AI 建議的，去重
+      const existing = keywordsInput.split(",").map((k) => k.trim()).filter(Boolean);
+      const merged = Array.from(new Set([...existing, ...data.keywords]));
+      setKeywordsInput(merged.join(", "));
+      toast.success(`AI 建議了 ${data.keywords.length} 個 keywords`);
+    } catch (err: any) {
+      toast.error(err?.message || "AI 建議失敗");
+    } finally {
+      setSuggestingKeywords(false);
+    }
+  }
+
   const fetchData = useCallback(async () => {
     setLoading(true);
-    const [settingsRes, articlesRes, aiConfigRes, candidatesRes] = await Promise.all([
+    const [settingsRes, articlesRes, aiConfigRes, candidatesRes, blackoutsRes] = await Promise.all([
       supabase.from("kb_settings").select("*").limit(1).single(),
       supabase.from("kb_articles").select("*").order("sort_order", { ascending: true }),
       supabase.from("ai_config").select("id, human_keywords, ai_resume_keywords, skip_exact_keywords, notify_group_id").limit(1).single(),
@@ -120,6 +245,10 @@ export default function KnowledgeBasePage() {
         .eq("status", "pending")
         .order("created_at", { ascending: false })
         .limit(100),
+      supabase
+        .from("system_blackout_periods")
+        .select("id, start_date, end_date, reason, active")
+        .order("start_date", { ascending: true }),
     ]);
     if (settingsRes.data) {
       setSettings(settingsRes.data as KBSettings);
@@ -140,6 +269,7 @@ export default function KnowledgeBasePage() {
     }
     setArticles((articlesRes.data as KBArticle[]) || []);
     setCandidates((candidatesRes.data as KBCandidate[]) || []);
+    setBlackouts((blackoutsRes.data as BlackoutPeriod[]) || []);
     setLoading(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -371,15 +501,26 @@ export default function KnowledgeBasePage() {
             <h2 className="text-sm font-semibold text-[#111827]">System Prompt</h2>
             <p className="text-xs text-[#6b7280]">AI 角色設定、語氣、行為規則。此內容會作為每次對話的系統指令。</p>
           </div>
-          <Button
-            onClick={handleSavePrompt}
-            disabled={savingPrompt || !promptChanged}
-            size="sm"
-            className="gap-1.5"
-          >
-            <Save className="h-3.5 w-3.5" />
-            {savingPrompt ? "Saving..." : "Save"}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              onClick={() => setPreviewDialogOpen(true)}
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Preview Prompt
+            </Button>
+            <Button
+              onClick={handleSavePrompt}
+              disabled={savingPrompt || !promptChanged}
+              size="sm"
+              className="gap-1.5"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {savingPrompt ? "Saving..." : "Save"}
+            </Button>
+          </div>
         </div>
         <Textarea
           value={promptDraft}
@@ -497,6 +638,71 @@ export default function KnowledgeBasePage() {
             </div>
           )}
         </div>
+      </div>
+
+      {/* ===== 公司不開放期間 Section ===== */}
+      <div className="rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm shadow-black/[0.03]">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-[#111827]">公司不開放期間</h2>
+            <p className="text-xs text-[#6b7280]">休息日 / 颱風 / 整修等。客人查詢這些日期時 AI 會直接回「休息中」，不推任何方案。</p>
+          </div>
+          <Button onClick={openNewBlackout} size="sm" className="gap-1.5">
+            + 新增
+          </Button>
+        </div>
+        {blackouts.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-[#e5e7eb] bg-[#f9fafb] px-4 py-6 text-center text-xs text-[#9ca3af]">
+            目前沒有任何不開放期間
+          </p>
+        ) : (
+          <div className="overflow-hidden rounded-lg border border-[#e5e7eb]">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-[140px]">起始日</TableHead>
+                  <TableHead className="w-[140px]">結束日</TableHead>
+                  <TableHead>原因</TableHead>
+                  <TableHead className="w-[90px]">狀態</TableHead>
+                  <TableHead className="w-[100px]" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {blackouts.map((b) => (
+                  <TableRow key={b.id} className={!b.active ? "opacity-50" : ""}>
+                    <TableCell className="text-sm font-medium">{b.start_date}</TableCell>
+                    <TableCell className="text-sm font-medium">{b.end_date}</TableCell>
+                    <TableCell className="text-sm">{b.reason}</TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={b.active ? "default" : "secondary"}
+                        className="cursor-pointer"
+                        onClick={() => handleToggleBlackoutActive(b)}
+                      >
+                        {b.active ? "啟用" : "停用"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="sm" onClick={() => openEditBlackout(b)}>
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-red-400 hover:bg-red-50 hover:text-red-600"
+                          onClick={() => handleDeleteBlackout(b)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
       </div>
 
       {/* ===== FAQ Candidates Section (待審核) ===== */}
@@ -706,14 +912,14 @@ export default function KnowledgeBasePage() {
 
       {/* Article Edit/Create Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="flex max-h-[90vh] max-w-lg flex-col">
           <DialogHeader>
             <DialogTitle>
               {(editing as any)?.id ? "Edit Article" : "New Article"}
             </DialogTitle>
           </DialogHeader>
           {editing && (
-            <div className="space-y-4 py-2">
+            <div className="-mr-2 flex-1 space-y-4 overflow-y-auto pr-2 py-2">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>Category</Label>
@@ -751,22 +957,47 @@ export default function KnowledgeBasePage() {
                 />
               </div>
               <div className="space-y-2">
-                <Label>Answer</Label>
+                <div className="flex items-center justify-between">
+                  <Label>Answer</Label>
+                  {(() => {
+                    const len = (editing.answer || "").length;
+                    const over = len > 200;
+                    return (
+                      <span className={`text-xs ${over ? "font-semibold text-red-600" : "text-[#9ca3af]"}`}>
+                        {len} / 200
+                      </span>
+                    );
+                  })()}
+                </div>
                 <Textarea
                   placeholder="完整回答內容..."
                   className="min-h-[150px]"
+                  maxLength={200}
                   value={editing.answer || ""}
                   onChange={(e) => handleChange("answer", e.target.value)}
                 />
               </div>
               <div className="space-y-2">
-                <Label>Keywords</Label>
+                <div className="flex items-center justify-between">
+                  <Label>Keywords</Label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSuggestKeywords}
+                    disabled={suggestingKeywords}
+                    className="h-7 gap-1 px-2 text-[11px]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    {suggestingKeywords ? "AI 思考中..." : "AI 建議"}
+                  </Button>
+                </div>
                 <Input
                   placeholder="逗號分隔，如：行程, 團, tour, 玩什麼"
                   value={keywordsInput}
                   onChange={(e) => setKeywordsInput(e.target.value)}
                 />
-                <p className="text-xs text-[#9ca3af]">用於快速比對使用者訊息，多個關鍵字用逗號分隔</p>
+                <p className="text-xs text-[#9ca3af]">用於快速比對使用者訊息，多個關鍵字用逗號分隔。可按「AI 建議」自動補（會跟現有 keywords 合併去重）</p>
               </div>
               <div className="space-y-2">
                 <Label>圖片附件 <span className="text-xs font-normal text-[#9ca3af]">（AI 回答此題時會一併傳給客人）</span></Label>
@@ -809,6 +1040,116 @@ export default function KnowledgeBasePage() {
             </Button>
             <Button onClick={handleSaveArticle} disabled={saving}>
               {saving ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 公司不開放期間 Edit Dialog */}
+      <Dialog open={blackoutDialogOpen} onOpenChange={setBlackoutDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{(editingBlackout as any)?.id ? "編輯不開放期間" : "新增不開放期間"}</DialogTitle>
+          </DialogHeader>
+          {editingBlackout && (
+            <div className="space-y-4 py-2">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label>起始日</Label>
+                  <Input
+                    type="date"
+                    value={editingBlackout.start_date || ""}
+                    onChange={(e) => setEditingBlackout({ ...editingBlackout, start_date: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>結束日</Label>
+                  <Input
+                    type="date"
+                    value={editingBlackout.end_date || ""}
+                    onChange={(e) => setEditingBlackout({ ...editingBlackout, end_date: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label>原因</Label>
+                <Input
+                  placeholder="例：公司休息、颱風暫停、整修"
+                  value={editingBlackout.reason || ""}
+                  onChange={(e) => setEditingBlackout({ ...editingBlackout, reason: e.target.value })}
+                />
+                <p className="text-xs text-[#9ca3af]">AI 會把這段文字夾進回覆給客人。建議簡短明確。</p>
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBlackoutDialogOpen(false)}>Cancel</Button>
+            <Button onClick={handleSaveBlackout} disabled={savingBlackout}>
+              {savingBlackout ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Prompt Preview Dialog */}
+      <Dialog
+        open={previewDialogOpen}
+        onOpenChange={(open) => {
+          setPreviewDialogOpen(open);
+          if (open) handlePreviewPrompt();
+        }}
+      >
+        <DialogContent className="flex max-h-[90vh] max-w-3xl flex-col">
+          <DialogHeader>
+            <DialogTitle>Prompt Preview — AI 實際收到什麼</DialogTitle>
+          </DialogHeader>
+
+          <div className="flex items-center gap-2 border-b pb-3">
+            <Input
+              placeholder="（可選）輸入測試訊息，例如「機票多少錢」"
+              value={previewTestMessage}
+              onChange={(e) => setPreviewTestMessage(e.target.value)}
+              className="text-sm"
+            />
+            <Button
+              onClick={handlePreviewPrompt}
+              disabled={previewLoading}
+              size="sm"
+            >
+              {previewLoading ? "Loading..." : "重新組裝"}
+            </Button>
+          </div>
+
+          {previewStats && (
+            <div className="rounded-md bg-[#f9fafb] px-3 py-2 text-xs text-[#374151]">
+              <span className="font-semibold">總長度：</span> {previewStats.totalChars.toLocaleString()} 字
+              {" · "}
+              <span className="font-semibold">FAQ：</span> {previewStats.filteredArticles} / {previewStats.totalArticles} 條
+              {previewTestMessage && previewStats.filteredArticles < previewStats.totalArticles && (
+                <span className="ml-2 text-[#74a2b4]">（已用 keyword filter 篩選）</span>
+              )}
+            </div>
+          )}
+
+          <div className="flex-1 space-y-3 overflow-y-auto py-2">
+            {previewSections.length === 0 && !previewLoading && (
+              <p className="text-center text-sm text-[#9ca3af]">按上方「重新組裝」開始</p>
+            )}
+            {previewSections.map((s, i) => (
+              <details key={i} className="rounded-lg border border-[#e5e7eb]" open={i < 3}>
+                <summary className="cursor-pointer bg-[#f9fafb] px-3 py-2 text-sm font-semibold text-[#111827] hover:bg-[#f3f4f6]">
+                  {s.title}
+                  <span className="ml-2 text-[10px] font-normal text-[#9ca3af]">{s.source}</span>
+                  <span className="ml-2 text-[10px] font-normal text-[#9ca3af]">· {s.content.length} 字</span>
+                </summary>
+                <pre className="whitespace-pre-wrap px-3 py-2 text-xs text-[#374151] font-mono leading-relaxed">{s.content}</pre>
+              </details>
+            ))}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPreviewDialogOpen(false)}>
+              關閉
             </Button>
           </DialogFooter>
         </DialogContent>

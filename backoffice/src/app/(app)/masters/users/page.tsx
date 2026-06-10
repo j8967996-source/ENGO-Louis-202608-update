@@ -35,6 +35,15 @@ interface BackofficeUser {
   htt_email: string | null;
 }
 
+// 全部 outline 風格（白底 + 色邊框 + 色字），同 pattern 不同色相區分角色
+const ROLE_BADGE_CLASS: Record<string, string> = {
+  admin:            "bg-white text-slate-800 border-slate-700",              // 深邊框 = 權限最高
+  tour_guide:       "bg-white text-teal-700 border-teal-400",                // 淡 teal
+  customer_service: "bg-white text-sky-700 border-sky-400",                  // sky 藍
+  accountant:       "bg-white text-indigo-700 border-indigo-400",            // indigo
+  viewer:           "bg-white text-slate-500 border-slate-300",              // 中性灰（弱化）
+};
+
 export default function UsersPage() {
   const supabase = createClient();
   const role = useRole();
@@ -76,21 +85,16 @@ export default function UsersPage() {
             key: "role",
             label: "Role",
             render: (r) => (
-              <Badge variant={r.role === "admin" ? "default" : "secondary"}>
+              <Badge className={ROLE_BADGE_CLASS[r.role] ?? "bg-slate-100 text-slate-700 border-slate-200"}>
                 {ROLE_LABELS[r.role as keyof typeof ROLE_LABELS] ?? r.role}
               </Badge>
             ),
           },
           {
             key: "htt",
-            label: "HTT 帳號",
+            label: "HTT Account",
             render: (r) => (
               <div className="flex items-center gap-2">
-                {r.htt_email ? (
-                  <Badge className="bg-emerald-500 text-white">{r.htt_email}</Badge>
-                ) : (
-                  <span className="text-xs text-[#9ca3af]">未設定</span>
-                )}
                 {canModifyHtt(r.id) && (
                   <Button
                     size="sm"
@@ -98,8 +102,11 @@ export default function UsersPage() {
                     onClick={() => setHttDialog(r)}
                   >
                     <Anchor className="mr-1 h-3 w-3" />
-                    {r.htt_email ? "修改" : "設定"}
+                    {r.htt_email ? "Edit" : "Setup"}
                   </Button>
+                )}
+                {r.htt_email && (
+                  <Badge className="border border-emerald-200 bg-emerald-50 text-emerald-700 font-normal">{r.htt_email}</Badge>
                 )}
               </div>
             ),

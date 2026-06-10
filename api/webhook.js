@@ -128,6 +128,41 @@ async function pushTeams(webhookUrl, title, text) {
 }
 
 /**
+ * 判斷現在是否為非營業時間
+ * 規則：週末整天 / 平日 21:00 後 / 平日 11:00 前
+ * 時區固定 Asia/Taipei
+ * 註：國定假日尚未自動判斷，需要另外建假日清單
+ */
+function isOffHours() {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("zh-TW", {
+      timeZone: "Asia/Taipei",
+      weekday: "long",
+      hour: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date()).map((p) => [p.type, p.value])
+  );
+  const hour = parseInt(parts.hour, 10);
+  const isWeekend = parts.weekday.includes("六") || parts.weekday.includes("日");
+  return isWeekend || hour >= 21 || hour < 11;
+}
+
+/**
+ * 轉真人時的回覆文字，依當下時段切換營業/非營業版
+ */
+function getHandoffReplyText(scenario = "manual") {
+  const off = isOffHours();
+  if (scenario === "quota") {
+    return off
+      ? "感謝您的耐心詢問 ✨ 接下來會由真人客服為您服務。目前為非營業時間，會在上班後盡快回覆您 🌙"
+      : "感謝您的耐心詢問 ✨ 為了提供您更好的服務品質，接下來將由真人客服為您服務，請稍候！";
+  }
+  return off
+    ? "好的！收到您的需求～ ✨ 目前為非營業時間，真人客服上班後會盡快回覆您 🌙"
+    : "好的！收到您的需求～ ✨ 請稍候，我們的客服人員會盡快回覆您！";
+}
+
+/**
  * LINE 群組 push — 包成 helper 以便和 Teams 並行
  */
 async function pushLineGroup(client, groupId, text) {
@@ -386,7 +421,7 @@ async function handleEvent(event, client) {
         messages: [
           {
             type: "text",
-            text: "好的！收到您的需求～ ✨ 請稍候，我們的客服人員會盡快回覆您！",
+            text: getHandoffReplyText("manual"),
           },
         ],
       }),
@@ -412,7 +447,7 @@ async function handleEvent(event, client) {
         messages: [
           {
             type: "text",
-            text: "感謝您的耐心詢問 ✨ 為了提供您更好的服務品質，接下來將由真人客服為您服務，請稍候！",
+            text: getHandoffReplyText("quota"),
           },
         ],
       }),

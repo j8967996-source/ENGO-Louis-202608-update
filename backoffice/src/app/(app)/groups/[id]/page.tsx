@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useUnsavedWarning } from "@/hooks/use-unsaved-warning";
 import { checkGuideConflicts, formatConflicts } from "@/lib/guide-conflicts";
+import { naturalSortByCode } from "@/lib/natural-sort";
 import { Trash2, Users, CalendarDays, BedDouble, AlertTriangle } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useUserMap } from "@/lib/use-user-map";
@@ -117,7 +118,7 @@ export default function GroupDetailPage() {
       supabase.from("guides").select("id, name, role, calendar_color").eq("active", true).order("name"),
       supabase.from("transaction_codes").select("id, code, name, type").eq("active", true).eq("type", "payment").order("code"),
     ]).then(([ttRes, gRes, txRes]) => {
-      setTourTypes(ttRes.data || []);
+      setTourTypes(naturalSortByCode(ttRes.data || []));
       setGuides(gRes.data || []);
       setPaymentTxCodes(txRes.data || []);
       setOptionsLoaded(true);
@@ -300,9 +301,10 @@ export default function GroupDetailPage() {
     setSaving(true);
 
     // created_by/updated_by 改由 DB trigger 用 auth.uid() 自動填 (audit-fields migration)
-    const maxGuestsNum = form.max_guests.trim() === "" ? null : parseInt(form.max_guests, 10);
-    if (maxGuestsNum != null && (isNaN(maxGuestsNum) || maxGuestsNum < 1)) {
-      toast.error("Max Guests 必須是正整數，或留空表示無上限"); setSaving(false); return;
+    // Max Guests 留空時預設為 22（公司標準併團人數上限）
+    const maxGuestsNum = form.max_guests.trim() === "" ? 22 : parseInt(form.max_guests, 10);
+    if (isNaN(maxGuestsNum) || maxGuestsNum < 1) {
+      toast.error("Max Guests 必須是正整數"); setSaving(false); return;
     }
     const payload = {
       start_date: form.start_date,
@@ -406,57 +408,106 @@ export default function GroupDetailPage() {
 
       {/* Header form */}
       <div className="rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm shadow-black/[0.03]">
-        <div className="flex flex-wrap gap-4">
-          <div className="space-y-1.5 w-44">
-            <Label className="text-xs font-medium text-[#6b7280]">Start Date *</Label>
-            <DatePicker value={form.start_date} onChange={(v) => setForm((p) => ({ ...p, start_date: v }))} />
-          </div>
-          <div className="space-y-1.5 w-44">
-            <Label className="text-xs font-medium text-[#6b7280]">End Date *</Label>
-            <DatePicker value={form.end_date} onChange={(v) => setForm((p) => ({ ...p, end_date: v }))} />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">Tour Type *</Label>
-            <Select value={optionsLoaded ? form.tour_type_id : undefined} onValueChange={(v) => setForm((p) => ({ ...p, tour_type_id: v ?? "" }))}>
-              <SelectTrigger>
-                <span data-slot="select-value" className="flex flex-1 text-left text-sm">
-                  {form.tour_type_id && optionsLoaded
-                    ? (() => { const t = tourTypes.find((x) => x.id === form.tour_type_id); return t ? `${t.code} - ${t.name}` : null; })()
-                    : <span className="text-muted-foreground">{optionsLoaded ? "Select..." : "Loading..."}</span>}
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                {tourTypes.map((t) => (<SelectItem key={t.id} value={t.id}>{t.code} - {t.name}</SelectItem>))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5 w-40">
-            <Label className="text-xs font-medium text-[#6b7280]">Max Guests <span className="font-normal text-[#9ca3af]">（留空 = 無上限）</span></Label>
-            <Input
-              type="number"
-              min={1}
-              value={form.max_guests}
-              onChange={(e) => setForm((p) => ({ ...p, max_guests: e.target.value }))}
-              placeholder="e.g. 12"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-[#6b7280]">Guides</Label>
-            <div className="flex flex-wrap gap-1.5">
-              {guideOptions.map((g) => (
-                <button key={g.id} type="button" onClick={() => setSelectedGuides((p) => p.includes(g.id) ? p.filter((x) => x !== g.id) : [...p, g.id])}
-                  className={`rounded-md border px-2 py-1 text-xs font-medium transition-colors ${selectedGuides.includes(g.id) ? "border-[#74a2b4] bg-[#74a2b4]/10 text-[#74a2b4]" : "border-[#e5e7eb] text-[#6b7280]"}`}>
-                  <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ backgroundColor: g.calendar_color }} />{g.name}
-                </button>
-              ))}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[3fr_2fr]">
+          {/* === LEFT: 3 rows of form fields === */}
+          <div className="space-y-4">
+            {/* Row 1: Start Date | End Date */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium text-[#6b7280]">Start Date *</Label>
+                <DatePicker value={form.start_date} onChange={(v) => setForm((p) => ({ ...p, start_date: v }))} />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium text-[#6b7280]">End Date *</Label>
+                <DatePicker value={form.end_date} onChange={(v) => setForm((p) => ({ ...p, end_date: v }))} />
+              </div>
+            </div>
+
+            {/* Row 2: Tour Type | Max Guests */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5 min-w-0">
+                <Label className="text-xs font-medium text-[#6b7280]">Tour Type *</Label>
+                <Select value={optionsLoaded ? form.tour_type_id : undefined} onValueChange={(v) => setForm((p) => ({ ...p, tour_type_id: v ?? "" }))}>
+                  <SelectTrigger className="w-full">
+                    <span data-slot="select-value" className="block flex-1 min-w-0 truncate text-left text-sm">
+                      {form.tour_type_id && optionsLoaded
+                        ? (() => { const t = tourTypes.find((x) => x.id === form.tour_type_id); return t ? `${t.code} - ${t.name}` : null; })()
+                        : <span className="text-muted-foreground">{optionsLoaded ? "Select..." : "Loading..."}</span>}
+                    </span>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {tourTypes.map((t) => (<SelectItem key={t.id} value={t.id}>{t.code} - {t.name}</SelectItem>))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium text-[#6b7280]">Max Guests</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={form.max_guests}
+                  onChange={(e) => setForm((p) => ({ ...p, max_guests: e.target.value }))}
+                  placeholder="留空 = 22"
+                />
+              </div>
+            </div>
+
+            {/* Row 3: Guides | Helpers */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium text-[#6b7280]">Guides</Label>
+                <div className="flex flex-wrap gap-1.5">
+                  {guideOptions.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => setSelectedGuides((p) => p.includes(g.id) ? p.filter((x) => x !== g.id) : [...p, g.id])}
+                      className={`inline-flex h-8 items-center rounded-full border px-4 text-sm font-medium transition-colors ${
+                        selectedGuides.includes(g.id)
+                          ? "border-transparent text-white"
+                          : "border-[#e5e7eb] text-[#6b7280] hover:border-[#74a2b4]/50"
+                      }`}
+                      style={selectedGuides.includes(g.id) ? { backgroundColor: g.calendar_color } : undefined}
+                    >
+                      {g.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium text-[#6b7280]">Helpers</Label>
+                <div className="flex flex-wrap gap-1.5">
+                  {helperOptions.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => setSelectedHelpers((p) => p.includes(g.id) ? p.filter((x) => x !== g.id) : [...p, g.id])}
+                      className={`inline-flex h-8 items-center rounded-full border px-4 text-sm font-medium transition-colors ${
+                        selectedHelpers.includes(g.id)
+                          ? "border-transparent text-white"
+                          : "border-[#e5e7eb] text-[#6b7280] hover:border-[#74a2b4]/50"
+                      }`}
+                      style={selectedHelpers.includes(g.id) ? { backgroundColor: g.calendar_color } : undefined}
+                    >
+                      {g.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
-          <div className="space-y-1.5 w-full">
+
+          {/* === RIGHT: Notes column === */}
+          <div className="space-y-1.5">
             <Label className="text-xs font-medium text-[#6b7280]">Notes</Label>
-            <Textarea value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} rows={2} />
+            <Textarea
+              value={form.notes}
+              onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+              rows={7}
+            />
           </div>
         </div>
-        <div className="mt-4 flex justify-end">
+        <div className="mt-6 flex justify-end">
           <button onClick={handleSave} disabled={saving} className="rounded-lg bg-[#74a2b4] px-5 py-2 text-sm font-medium text-white shadow-sm hover:bg-[#628d9e] disabled:opacity-50">
             {saving ? "Saving..." : isNew ? "Create Group" : "Save Changes"}
           </button>
@@ -557,14 +608,14 @@ export default function GroupDetailPage() {
                             <span className="rounded-full bg-[#e5e7eb] px-2 py-0.5 text-xs text-[#6b7280]">{b.guest_count} pax</span>
                           </div>
                           <div className="flex items-center gap-4">
-                            <div className="flex items-center gap-3 text-xs">
+                            <div className="flex items-center gap-3 text-xs font-medium">
                               {pickup && (
-                                <span className={isFlightOutOfRange(pickup, "pickup") ? "text-orange-500" : "text-[#6b7280]"}>
+                                <span className={isFlightOutOfRange(pickup, "pickup") ? "text-orange-500" : "text-[#0284c7]"}>
                                   ✈ Arrival {flightStr(pickup)}
                                 </span>
                               )}
                               {dropoff && (
-                                <span className={isFlightOutOfRange(dropoff, "dropoff") ? "text-orange-500" : "text-[#6b7280]"}>
+                                <span className={isFlightOutOfRange(dropoff, "dropoff") ? "text-orange-500" : "text-[#0284c7]"}>
                                   ✈ Departure {flightStr(dropoff)}
                                 </span>
                               )}
@@ -634,16 +685,18 @@ export default function GroupDetailPage() {
                               return (
                                 <div key={hr.id} className="flex items-start gap-3 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-3 py-2">
                                   <BedDouble className="mt-0.5 h-4 w-4 shrink-0 text-[#74a2b4]" />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0 flex-1 flex flex-col gap-1.5 md:flex-row md:items-start md:gap-4">
+                                    {/* 左：飯店名 + 日期（桌機固定 260px，手機橫排）*/}
+                                    <div className="flex flex-row items-center justify-between gap-2 md:w-[260px] md:shrink-0 md:flex-col md:items-start">
                                       <span className="text-xs font-semibold text-[#111827]">{d.propertyName || "Hotel"}</span>
                                       {d.startDate && d.endDate && (
-                                        <span className="text-xs font-semibold text-[#74a2b4] shrink-0">{d.startDate} ~ {d.endDate}</span>
+                                        <span className="text-xs font-semibold text-[#334155] shrink-0">{d.startDate} ~ {d.endDate}</span>
                                       )}
                                     </div>
-                                    <div className="mt-1.5 flex flex-wrap gap-1">
+                                    {/* 右：房號 chips（桌機版左邊加分隔線）*/}
+                                    <div className="flex flex-wrap gap-1 md:flex-1 md:border-l md:border-[#e5e7eb] md:pl-4">
                                       {d.assigned.map((a: any, i: number) => (
-                                        <span key={i} className="rounded border border-[#74a2b4]/20 bg-white px-1.5 py-0.5 text-[11px] font-medium text-[#74a2b4]">
+                                        <span key={i} className="rounded border border-[#cbd5e1] bg-white px-1.5 py-0.5 text-[11px] font-medium text-[#334155]">
                                           {a.roomName}
                                         </span>
                                       ))}
