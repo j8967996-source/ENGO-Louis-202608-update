@@ -2,9 +2,9 @@
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Zap, Wrench } from "lucide-react";
-import { QuickQuote } from "./quick-quote";
+import { Wrench, Table2 } from "lucide-react";
 import { CustomQuote } from "./custom-quote";
+import { PriceMatrixView } from "./price-matrix-view";
 
 export function QuoteTabs({ admin }: { admin: boolean }) {
   return (
@@ -23,13 +23,13 @@ export function QuoteTabs({ admin }: { admin: boolean }) {
         )}
       </div>
 
-      <Tabs defaultValue="quick">
+      <Tabs defaultValue="matrix">
         <TabsList>
-          <TabsTrigger value="quick"><Zap className="mr-1 h-4 w-4" />快速報價</TabsTrigger>
+          <TabsTrigger value="matrix"><Table2 className="mr-1 h-4 w-4" />價目表</TabsTrigger>
           <TabsTrigger value="custom"><Wrench className="mr-1 h-4 w-4" />客製報價</TabsTrigger>
         </TabsList>
-        <TabsContent value="quick" className="mt-3">
-          <QuickQuote admin={admin} />
+        <TabsContent value="matrix" className="mt-3">
+          <PriceMatrixView admin={admin} />
         </TabsContent>
         <TabsContent value="custom" className="mt-3">
           <CustomQuote admin={admin} />

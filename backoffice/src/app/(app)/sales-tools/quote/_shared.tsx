@@ -16,7 +16,7 @@ import {
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import { naturalSortByCode } from "@/lib/natural-sort";
-import { DEFAULTS } from "@/lib/quote-data";
+import { DEFAULTS, GUIDE_DAY_RATE_TWD, pickSeasonRows } from "@/lib/quote-data";
 import type { PartnerScenario, CostItem } from "@/lib/quote-data";
 
 export const PARTNER_DISCOUNT_KEY = "elnido_quote_partner_discount";
@@ -464,11 +464,6 @@ interface TourTemplateRow {
   } | null;
 }
 
-function monthToRepresentativeDate(month: number): string {
-  const y = new Date().getFullYear();
-  return `${y}-${String(month).padStart(2, "0")}-15`; // 用 15 號當該月代表日, 避免月初月底跨期
-}
-
 export interface TourCostBreakdownItem {
   code: string;
   name: string;
@@ -484,6 +479,33 @@ export interface TourCostResult {
   missingCount: number;  // 沒填 cost_price 的項目數 (admin 提示用)
 }
 
+// 報價成本參數 (來自 quote_config 單列表; 載入前用 quote-data 的 DEFAULTS 當 fallback)
+export interface OpexItem { label: string; amount: number }
+export interface QuoteConfig {
+  monthlyOpexTWD: number;  // 月固定成本合計 (= opexItems 加總)
+  monthlyPax: number;
+  rate: number;            // TWD per PHP
+  guideDayRate: number;    // 導遊費 TWD/天 (整團)
+  opexItems: OpexItem[];   // 固定成本明細
+}
+const DEFAULT_OPEX_ITEMS: OpexItem[] = [
+  { label: "管理(你本人)", amount: 60000 },
+  { label: "行銷", amount: 10000 },
+  { label: "客服", amount: 28000 },
+  { label: "宿舍/廣告/雜支", amount: 64000 },
+]; // 合計 162,000
+export const DEFAULT_QUOTE_CONFIG: QuoteConfig = {
+  monthlyOpexTWD: 162000,
+  monthlyPax: DEFAULTS.monthlyPax,
+  rate: DEFAULTS.rate,
+  guideDayRate: GUIDE_DAY_RATE_TWD,
+  opexItems: DEFAULT_OPEX_ITEMS,
+};
+
+export function sumOpex(items: OpexItem[]): number {
+  return items.reduce((s, i) => s + (Number(i.amount) || 0), 0);
+}
+
 export function useTourTypePricing() {
   const supabase = useMemo(() => createClient(), []);
   const [tourTypes, setTourTypes] = useState<TourTypeDB[] | null>(null);
@@ -491,6 +513,26 @@ export function useTourTypePricing() {
   const [prices, setPrices] = useState<ServiceItemPriceRow[] | null>(null);
   const [rooms, setRooms] = useState<HotelRoomTypeForCost[] | null>(null);
   const [hotelNights, setHotelNights] = useState<TourHotelNightRow[] | null>(null);
+  const [cfg, setCfg] = useState<QuoteConfig>(DEFAULT_QUOTE_CONFIG);
+
+  // 載入可調成本參數 (quote_config). 表不存在/沒資料 → 保持 DEFAULT.
+  useEffect(() => {
+    let cancelled = false;
+    supabase.from("quote_config").select("*").eq("id", 1).maybeSingle().then(({ data }) => {
+      if (cancelled || !data) return;
+      const items: OpexItem[] = Array.isArray(data.opex_items)
+        ? data.opex_items.map((i: { label?: string; amount?: number }) => ({ label: String(i.label ?? ""), amount: Number(i.amount) || 0 }))
+        : [];
+      setCfg({
+        monthlyOpexTWD: items.length ? sumOpex(items) : Number(data.monthly_opex_twd),
+        monthlyPax: Number(data.monthly_pax),
+        rate: Number(data.rate_twd_per_php),
+        guideDayRate: Number(data.guide_day_rate_twd),
+        opexItems: items,
+      });
+    });
+    return () => { cancelled = true; };
+  }, [supabase]);
 
   useEffect(() => {
     let cancelled = false;
@@ -521,14 +563,13 @@ export function useTourTypePricing() {
 
   function getSellPrice(tourTypeId: string, pax: number, month: number): { price: number; currency: "PHP" | "TWD" } | null {
     if (!prices) return null;
-    const date = monthToRepresentativeDate(month);
-    const rows = prices.filter(p =>
+    // 依「月份→季節」挑價 (不看年份, 永久有效); 全年價當 fallback
+    const paxRows = prices.filter(p =>
       p.tour_type_id === tourTypeId &&
       pax >= p.tier_min &&
-      (p.tier_max == null || pax <= p.tier_max) &&
-      date >= p.effective_from &&
-      date <= p.effective_to
+      (p.tier_max == null || pax <= p.tier_max)
     );
+    const rows = pickSeasonRows(paxRows, month);
     if (rows.length === 0) return null;
     const sum = rows.reduce((acc, r) => acc + Number(r.unit_price), 0);
     return { price: sum, currency: rows[0].currency };
@@ -597,6 +638,24 @@ export function useTourTypePricing() {
       }
     }
 
+    // 3. 導遊費 — 整團 TWD/天 (含小幫手攤平), 按天數 ÷ 人數攤到每人.
+    //    多日團: 導遊天數 = 晚數; 日遊(0晚): 算 1 天. 費率來自 quote_config (可在矩陣頁編輯).
+    //    (320K opex 不含正導薪水, 故在此另計)
+    if (tour && cfg.guideDayRate > 0) {
+      const nights = Number(tour.duration_nights ?? 0);
+      const guideDays = nights > 0 ? nights : 1;       // 日遊 0 晚 → 算 1 天導遊
+      const unit = nights > 0 ? "晚" : "天";
+      const guidePerPaxPHP = (cfg.guideDayRate * guideDays) / Math.max(1, pax) / rate;
+      items.push({
+        code: "[導遊]",
+        name: `導遊費 ${guideDays}${unit} × ${cfg.guideDayRate}/天 ÷ ${pax}人`,
+        unit_type: "day",
+        perPaxPHP: guidePerPaxPHP,
+        source: "ok",
+      });
+      totalPHP += guidePerPaxPHP;
+    }
+
     return {
       perPaxPHP: totalPHP,
       totalPHP: totalPHP * pax,
@@ -643,6 +702,7 @@ export function useTourTypePricing() {
     getSellPrice,
     getPresetItems,
     getCost,
+    cfg,
   };
 }
 

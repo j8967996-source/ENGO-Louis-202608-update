@@ -13,6 +13,26 @@ export function isPeak(month: number): boolean {
   return month === 12 || (month >= 1 && month <= 6);
 }
 
+// 依 effective_from 的「月份」分類季節 (不看年份, 永久有效):
+//   12 月起 = 旺季 / 7 月起 = 淡季 / 其他(1月起等) = 全年通用價
+export function seasonOfEffectiveFrom(effectiveFrom: string): "peak" | "low" | "all" {
+  const m = Number(effectiveFrom.slice(5, 7));
+  if (m === 12) return "peak";
+  if (m === 7) return "low";
+  return "all";
+}
+
+// 從同 tier 的價格 row 中, 依「月份→季節」挑出該用的 (全年價當 fallback).
+// 回傳挑中的 row (可能多筆 = 基本價+加價, 由呼叫端加總).
+export function pickSeasonRows<T extends { effective_from: string }>(paxRows: T[], month: number): T[] {
+  if (paxRows.length === 0) return [];
+  const desired = isPeak(month) ? "peak" : "low";
+  let rows = paxRows.filter((p) => seasonOfEffectiveFrom(p.effective_from) === desired);
+  if (rows.length === 0) rows = paxRows.filter((p) => seasonOfEffectiveFrom(p.effective_from) === "all");
+  if (rows.length === 0) rows = paxRows;
+  return rows;
+}
+
 // ------------------------------------------------------------
 // 導遊費率
 // ------------------------------------------------------------
@@ -46,6 +66,10 @@ export const SEASON_MARGIN = {
   peak: 0.45,
   low: 0.40,
 };
+
+// 導遊費：一天 3000 TWD（整團共用，含小幫手攤平），按晚數 ÷ 人數攤到每人。
+// 注意：320K 月固定成本(opex)不含正導薪水，故導遊費在此另計，不會重複計算。
+export const GUIDE_DAY_RATE_TWD = 3000;
 
 // ------------------------------------------------------------
 // 成本項目 type (給客製模式 catalog 用; 從 service_items / hotel_room_types 動態組)
