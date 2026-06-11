@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { naturalSortByCode } from "@/lib/natural-sort";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -64,6 +64,13 @@ const UNITS = [
   { value: "room_night", label: "Room Night" },
 ];
 
+// SOUL (S1..S10) 與 Day Tour 改用「售價矩陣」頁編輯, 不在逐列清單顯示
+const MATRIX_DAY_CODES = new Set(["DAY-S", "DAY-PVT", "DAY-INLAND", "DAY-SCUDA"]);
+function isMatrixManaged(code?: string | null): boolean {
+  if (!code) return false;
+  return /^S\d+$/.test(code) || MATRIX_DAY_CODES.has(code);
+}
+
 export default function PricingPage() {
   const supabase = createClient();
   const [rows, setRows] = useState<PriceRow[]>([]);
@@ -100,6 +107,8 @@ export default function PricingPage() {
 
   const filtered = rows
     .filter((r) => {
+      // SOUL (S1..S10) 與 Day Tour 改用「售價矩陣」編輯, 不在此清單顯示
+      if (isMatrixManaged(r.tour_types?.code)) return false;
       if (filterTourType !== "all" && r.tour_type_id !== filterTourType) return false;
       if (filterService !== "all" && r.service_item_id !== filterService) return false;
       return true;
@@ -165,7 +174,18 @@ export default function PricingPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">Pricing</h1>
-        <Button onClick={openNew}>Add Price Tier</Button>
+        <div className="flex gap-2">
+          <a href="/masters/pricing/grid" className={buttonVariants({ variant: "outline" })}>
+            售價矩陣
+          </a>
+          <Button onClick={openNew}>Add Price Tier</Button>
+        </div>
+      </div>
+
+      <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+        SOUL 系列與 Day Tour 的售價已改用{" "}
+        <a href="/masters/pricing/grid" className="font-medium text-[#0e7490] hover:underline">售價矩陣</a>{" "}
+        編輯,此清單只顯示其他項目(CLASSIC / OCEAN 等)。
       </div>
 
       <div className="flex gap-4">

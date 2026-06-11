@@ -217,17 +217,6 @@ function ServiceItemForm({
           </div>
         </div>
       )}
-      {/* TODO: uncomment after running: ALTER TABLE service_items ADD COLUMN default_price numeric DEFAULT 0; */}
-      {/* <div className="space-y-2">
-        <Label>Default Price <span className="text-xs text-muted-foreground">(auto-fill when added to order)</span></Label>
-        <Input
-          type="number"
-          min={0}
-          value={data.default_price ?? ""}
-          placeholder="0"
-          onChange={(e) => onChange("default_price", e.target.value ? parseFloat(e.target.value) : null)}
-        />
-      </div> */}
       {/* === 成本 + 報價試算設定 (整合) === */}
       {(() => {
         const unit = data.unit_type;
@@ -277,6 +266,22 @@ function ServiceItemForm({
               </div>
             )}
 
+            {/* 售價 (加購到訂單時帶入的對客售價) */}
+            <div className="grid grid-cols-2 gap-3 border-t border-amber-200 pt-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Sell Price 售價</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={data.default_price ?? ""}
+                  placeholder="0"
+                  onChange={(e) => onChange("default_price", e.target.value ? parseFloat(e.target.value) : null)}
+                />
+                <div className="text-[10px] text-muted-foreground">加購到訂單時自動帶入此對客售價</div>
+              </div>
+            </div>
+
             {/* 在報價試算顯示 */}
             <div className="border-t border-amber-200 pt-3">
               <div className="flex items-center gap-2">
@@ -289,7 +294,7 @@ function ServiceItemForm({
                 />
                 <label htmlFor="quote_visible" className="flex items-center gap-1.5 text-sm font-semibold text-amber-900">
                   <Calculator className="h-3.5 w-3.5" />
-                  在 /sales-tools/quote 客製模式顯示
+                  Quote
                 </label>
               </div>
 

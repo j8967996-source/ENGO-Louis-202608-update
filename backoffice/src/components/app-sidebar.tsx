@@ -24,7 +24,7 @@ const masterItems = [
   { title: "Tour Types",         href: "/masters/tour-types",         icon: Compass },
   { title: "Guides",             href: "/masters/guides",             icon: UserCheck },
   { title: "Service Items",      href: "/masters/service-items",      icon: Package },
-  { title: "Pricing",            href: "/masters/pricing",            icon: Tag },
+  { title: "Pricing",            href: "/masters/pricing/grid",       icon: Tag },
   { title: "Transaction Codes",  href: "/masters/transaction-codes",  icon: CreditCard },
   { title: "Vendors",            href: "/masters/vendors",            icon: Map },
   { title: "Hotels",             href: "/masters/hotels",             icon: Hotel },

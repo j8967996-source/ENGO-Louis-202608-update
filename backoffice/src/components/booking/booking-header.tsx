@@ -106,6 +106,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
     special_note: initialNotes.special,
     group_id: booking?.group_id || "",
     tour_type_id: booking?.tour_type_id || "",
+    pax: (booking as any)?.pax != null ? String((booking as any).pax) : "",
     is_custom: (booking as any)?.is_custom || false,
     custom_type: (booking as any)?.custom_type || "private",
   });
@@ -180,6 +181,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
           special_note: splitNotes(booking?.special_notes).special,
           group_id: booking?.group_id || "",
           tour_type_id: booking?.tour_type_id || "",
+          pax: (booking as any)?.pax != null ? String((booking as any).pax) : "",
           is_custom: (booking as any)?.is_custom || false,
           custom_type: (booking as any)?.custom_type || "private",
         },
@@ -206,6 +208,10 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
       !form.tour_type_id
     ) {
       toast.error("Please fill in all required fields");
+      return;
+    }
+    if (!form.pax || parseInt(form.pax) < 1) {
+      toast.error("Please enter pax");
       return;
     }
     if (form.end_date < form.start_date) {
@@ -345,6 +351,13 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
       }
     }
 
+    // 報價人數 (pax) — 容錯寫入: 若 migration 尚未跑 (欄位不存在), 失敗也不影響 booking 已存
+    if (bookingId) {
+      const paxVal = form.pax ? parseInt(form.pax) : null;
+      const { error: paxErr } = await supabase.from("bookings").update({ pax: paxVal } as any).eq("id", bookingId);
+      if (paxErr) console.warn("[booking] pax 寫入失敗 (可能 migration 未跑):", paxErr.message);
+    }
+
     // Sync guide assignments
     await supabase.from("booking_guides").delete().eq("booking_id", bookingId!);
     const guideRows = [
@@ -455,15 +468,26 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
             </div>
           </div>
 
-          {/* Row 3: Rep Name | Contact */}
-          <div className="grid grid-cols-2 gap-3">
+          {/* Row 3: Rep Name | Contact | 人數 (人數必填; 團費依此自動帶到 folio) */}
+          <div className="grid grid-cols-[1fr_1fr_auto] gap-3">
             <div className="space-y-1.5">
               <Label className="text-xs font-medium text-[#6b7280]">Representative Name *</Label>
-              <Input value={form.representative_name} onChange={(e) => setField("representative_name", e.target.value)} />
+              <Input value={form.representative_name} onChange={(e) => setField("representative_name", e.target.value)} placeholder="English name" />
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-medium text-[#6b7280]">Contact Info *</Label>
-              <Input value={form.representative_contact} onChange={(e) => setField("representative_contact", e.target.value)} />
+              <Input value={form.representative_contact} onChange={(e) => setField("representative_contact", e.target.value)} placeholder="Line ID" />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium text-[#6b7280]">Pax *</Label>
+              <Input
+                type="number"
+                min={1}
+                value={form.pax}
+                onChange={(e) => setField("pax", e.target.value)}
+                placeholder="4"
+                className="w-20"
+              />
             </div>
           </div>
 

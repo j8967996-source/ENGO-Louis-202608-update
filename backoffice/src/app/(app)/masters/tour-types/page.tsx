@@ -228,8 +228,25 @@ export default function TourTypesPage() {
       }
     }
 
-    toast.success(id ? "Updated" : "Created");
-    setDialogOpen(false);
+    // 下拉還選著、但忘了按「Add」的項目 → 按 Save 時順手幫加, 避免使用者以為 Save 會一起存
+    if (savedId && newRow.service_item_id) {
+      const { error: tErr } = await supabase.from("tour_type_templates").insert({
+        tour_type_id: savedId,
+        service_item_id: newRow.service_item_id,
+        day_number: newRow.day_number ? parseInt(newRow.day_number) : null,
+        quantity_ratio: parseFloat(newRow.quantity_ratio) || 1,
+        sort_order: parseInt(newRow.sort_order) || 0,
+      });
+      if (tErr) toast.error(`項目加入失敗: ${tErr.message}`);
+      else setNewRow({ service_item_id: "", day_number: "", quantity_ratio: "1", sort_order: "0" });
+    }
+
+    toast.success(id ? "已儲存" : "已建立");
+    // 不關視窗 — 就地刷新, 讓你當場檢查項目 (要關請按 Cancel / 右上 ✕)
+    if (savedId) {
+      setEditing((prev) => (prev ? { ...prev, id: savedId } : prev));
+      fetchTemplates(savedId);
+    }
     fetchRows();
     setSaving(false);
   }

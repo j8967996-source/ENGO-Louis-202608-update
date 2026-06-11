@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
 import { useErpProgress } from "@/components/erp-progress-dialog";
 import { formatDateTime } from "@/lib/utils";
+import { pickSeasonRows } from "@/lib/quote-data";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -103,19 +104,21 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
         booking.tour_type_id && booking.start_date
           ? supabase
               .from("service_item_prices")
-              .select("unit_price, tier_min, tier_max")
+              .select("unit_price, tier_min, tier_max, effective_from")
               .eq("tour_type_id", booking.tour_type_id)
-              .lte("effective_from", booking.start_date)
-              .gte("effective_to", booking.start_date)
               .order("tier_min", { ascending: false })
           : Promise.resolve({ data: [] }),
       ]);
       setTxCodes(txP.data || []);
-      const pax = guestP.data?.length || 0;
+      // 優先用 booking 上填的報價人數 (pax); 沒填才退回用實際旅客數
+      const pax = (booking as any).pax ?? (guestP.data?.length || 0);
       setActivePax(pax);
-      const matchingPrice = (priceP.data || []).find((p: any) =>
+      // 依出發日的「月份→季節」挑價 (不看年份, 永久有效); 全年價當 fallback
+      const month = booking.start_date ? new Date(booking.start_date).getMonth() + 1 : 1;
+      const paxRows = (priceP.data || []).filter((p: any) =>
         (p.tier_min ?? 0) <= pax && (p.tier_max == null || p.tier_max >= pax)
-      ) || (priceP.data || [])[0];
+      );
+      const matchingPrice = pickSeasonRows(paxRows, month)[0] || (priceP.data || [])[0];
       if (matchingPrice) setPriceTier(matchingPrice);
     })();
 
