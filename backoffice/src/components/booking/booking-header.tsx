@@ -404,7 +404,7 @@ export function BookingHeader({ booking, isNew, onSaved }: Props) {
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-medium text-[#6b7280]">End Date *</Label>
-              <DatePicker value={form.end_date} onChange={(v) => setField("end_date", v)} />
+              <DatePicker value={form.end_date} onChange={(v) => setField("end_date", v)} defaultMonth={form.start_date} />
             </div>
           </div>
 

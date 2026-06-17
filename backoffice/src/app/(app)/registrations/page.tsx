@@ -8,7 +8,8 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Pencil, Copy, FilePlus } from "lucide-react";
+import { Pencil, Copy, FilePlus, Trash2 } from "lucide-react";
+import { useRole } from "@/components/role-provider";
 import { naturalSortByCode } from "@/lib/natural-sort";
 import { formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
@@ -31,13 +32,16 @@ interface Reg {
 }
 interface TourType { id: string; code: string; name: string }
 
-// 高風險 = 有重大病史 / 不會游泳 / 孕婦行動不便 / 慢性病
+// 需注意 = 有重大病史 / 慢性病 / 孕婦行動不便
+// 註: 不會游泳「不算需注意」, 只是給導遊心理準備, 另以中性色標示
 function travelerRisk(t: Traveler): boolean {
-  return (t.conditions?.length ?? 0) > 0 || t.can_swim === "不會" || !!t.pregnant;
+  return (t.conditions?.length ?? 0) > 0 || !!t.pregnant;
 }
 
 export default function RegistrationsPage() {
   const supabase = createClient();
+  const role = useRole();
+  const canDelete = role === "admin" || role === "customer_service"; // 只有 admin / 客服能刪單
   const [rows, setRows] = useState<Reg[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [tourTypes, setTourTypes] = useState<TourType[]>([]);
@@ -45,6 +49,9 @@ export default function RegistrationsPage() {
   const [createFor, setCreateFor] = useState<Reg | null>(null);
   const [cForm, setCForm] = useState({ tour_type_id: "", start_date: "", end_date: "" });
   const [creating, setCreating] = useState(false);
+  // 刪單對話框
+  const [deleteFor, setDeleteFor] = useState<Reg | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchRows = useCallback(async () => {
     const { data } = await supabase.from("registrations").select("*").order("created_at", { ascending: false });
@@ -120,6 +127,17 @@ export default function RegistrationsPage() {
     else fetchRows();
   }
 
+  async function doDelete() {
+    if (!deleteFor) return;
+    setDeleting(true);
+    const { error } = await supabase.from("registrations").delete().eq("id", deleteFor.id);
+    setDeleting(false);
+    if (error) { toast.error(error.message); return; }
+    toast.success("Registration deleted");
+    setDeleteFor(null);
+    fetchRows();
+  }
+
   function copyLink() {
     const url = `${window.location.origin}/register`;
     navigator.clipboard.writeText(url).then(
@@ -134,15 +152,15 @@ export default function RegistrationsPage() {
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">線上報名 ({rows.length})</h1>
-          <p className="text-xs text-muted-foreground">客人從公開報名表 /register 送來的資料。⚠ = 有健康風險需注意。</p>
+          <h1 className="text-2xl font-bold">Online Registrations ({rows.length})</h1>
+          <p className="text-xs text-muted-foreground">Submissions from the public form /register.</p>
         </div>
         <div className="flex shrink-0 gap-2">
           <a href="/registrations/form-settings" className={buttonVariants({ variant: "outline" })}>
-            <Pencil className="mr-1.5 h-4 w-4" />編輯表單
+            <Pencil className="mr-1.5 h-4 w-4" />Edit Form
           </a>
           <Button variant="outline" onClick={copyLink}>
-            <Copy className="mr-1.5 h-4 w-4" />複製報名表連結
+            <Copy className="mr-1.5 h-4 w-4" />Copy Link
           </Button>
         </div>
       </div>
@@ -159,14 +177,14 @@ export default function RegistrationsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">{r.rep_name}</span>
                 <span className="text-sm text-muted-foreground">{r.rep_contact}</span>
-                <span className="text-xs text-muted-foreground">· {r.travelers.length} 人</span>
-                {r.preferred_date && <span className="text-xs text-muted-foreground">· 出發 {r.preferred_date}</span>}
-                {riskCount > 0 && <Badge className="bg-rose-100 text-rose-700 hover:bg-rose-100">⚠ {riskCount} 位需注意</Badge>}
+                <span className="text-xs text-muted-foreground">· {r.travelers.length} pax</span>
+                {r.preferred_date && <span className="text-xs text-muted-foreground">· {r.preferred_date}</span>}
+                {riskCount > 0 && <Badge className="bg-rose-100 text-rose-700 hover:bg-rose-100">⚠ {riskCount} need notice</Badge>}
                 {needConsent && <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">需收健康同意書</Badge>}
                 {r.status === "handled" ? (
-                  <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">已處理</Badge>
+                  <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">Handled</Badge>
                 ) : (
-                  <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">新</Badge>
+                  <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">New</Badge>
                 )}
                 <span className="ml-auto text-[11px] text-muted-foreground">{formatDateTime(r.created_at)}</span>
               </div>
@@ -175,14 +193,19 @@ export default function RegistrationsPage() {
 
               <div className="mt-2 flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" onClick={() => setOpen((p) => { const n = new Set(p); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; })}>
-                  {isOpen ? "收合" : "看旅客明細"}
+                  {isOpen ? "Collapse" : "View Detail"}
                 </Button>
                 {r.matched_booking_id
-                  ? <a href={`/bookings/${r.matched_booking_id}`} className={buttonVariants({ size: "sm", variant: "outline" })}>看訂單</a>
-                  : <Button size="sm" onClick={() => openCreate(r)}><FilePlus className="mr-1.5 h-4 w-4" />建立訂單</Button>}
+                  ? <a href={`/bookings/${r.matched_booking_id}`} className={buttonVariants({ size: "sm", variant: "outline" })}>View Booking</a>
+                  : <Button size="sm" onClick={() => openCreate(r)}><FilePlus className="mr-1.5 h-4 w-4" />Create Booking</Button>}
                 {r.status === "handled"
-                  ? <Button size="sm" variant="outline" onClick={() => setStatus(r.id, "new")}>標回「新」</Button>
-                  : <Button size="sm" variant="outline" onClick={() => setStatus(r.id, "handled")}>標為已處理</Button>}
+                  ? <Button size="sm" variant="outline" onClick={() => setStatus(r.id, "new")}>Mark as New</Button>
+                  : <Button size="sm" variant="outline" onClick={() => setStatus(r.id, "handled")}>Mark Handled</Button>}
+                {canDelete && (
+                  <Button size="sm" variant="destructive" className="ml-auto" onClick={() => setDeleteFor(r)}>
+                    <Trash2 className="mr-1.5 h-4 w-4" />Delete
+                  </Button>
+                )}
               </div>
 
               {isOpen && (
@@ -197,7 +220,7 @@ export default function RegistrationsPage() {
                         {[t.gender === "M" ? "男" : t.gender === "F" ? "女" : null, t.birthday].filter(Boolean).join(" · ") || "—"}
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
-                        {t.can_swim && <span className={`rounded px-1.5 py-0.5 ${t.can_swim === "不會" ? "bg-rose-100 text-rose-700" : "bg-gray-100 text-gray-600"}`}>游泳:{t.can_swim}</span>}
+                        {t.can_swim && <span className={`rounded px-1.5 py-0.5 ${t.can_swim === "不會" ? "bg-sky-100 text-sky-700" : "bg-gray-100 text-gray-600"}`}>游泳:{t.can_swim}</span>}
                         {(t.conditions ?? []).map((c) => <span key={c} className="rounded bg-rose-100 px-1.5 py-0.5 text-rose-700">{c}</span>)}
                         {t.pregnant && <span className="rounded bg-rose-100 px-1.5 py-0.5 text-rose-700">懷孕{t.pregnancy_weeks ? ` ${t.pregnancy_weeks}週` : ""}</span>}
                         {t.allergy && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">過敏:{t.allergy}</span>}
@@ -246,6 +269,22 @@ export default function RegistrationsPage() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateFor(null)}>取消</Button>
             <Button onClick={doCreate} disabled={creating}>{creating ? "建立中…" : "建立訂單"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 刪除報名 — 單次確認, 永久刪除無法復原 */}
+      <Dialog open={!!deleteFor} onOpenChange={(o) => !o && setDeleteFor(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete Registration</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Delete <span className="font-semibold text-foreground">{deleteFor?.rep_name}</span>&apos;s registration? This cannot be undone.
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteFor(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={deleting} onClick={doDelete}>{deleting ? "Deleting…" : "Delete"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

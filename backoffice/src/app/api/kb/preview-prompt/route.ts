@@ -55,18 +55,11 @@ ${!isBusinessTime ? "・目前為非營業時間，若客人主動要求真人�
 }
 
 // 與 lib/hotel-knowledge.js 同一份 filter
-function filterRelevantArticles(articles: any[], userMessage?: string): any[] {
-  if (!userMessage) return articles;
-  const msg = userMessage.toLowerCase();
-  const hitCategories = new Set<string>();
-  for (const a of articles) {
-    if (!a.keywords || a.keywords.length === 0) continue;
-    if (a.keywords.some((kw: any) => msg.includes(String(kw).toLowerCase()))) {
-      hitCategories.add(a.category);
-    }
-  }
-  if (hitCategories.size === 0) return articles;
-  return articles.filter((a) => hitCategories.has(a.category));
+// 全部 FAQ 都帶給 AI (53 條 token 量很小)。
+// 之前用「關鍵字命中→只留該分類」會漏掉同義詞 / 誤排除其他分類的條目
+// (例如問「取消退款」卻命中健康類關鍵字, 把退款類整個排除), 導致 FAQ 明明有寫卻轉真人。
+function filterRelevantArticles(articles: any[], _userMessage?: string): any[] {
+  return articles;
 }
 
 export async function POST(req: NextRequest) {
@@ -78,10 +71,10 @@ export async function POST(req: NextRequest) {
       process.env.SUPABASE_SERVICE_ROLE_KEY!
     );
 
-    // 今天 + 180 天後（拿來查近期開團）
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const futureDate = new Date();
-    futureDate.setDate(futureDate.getDate() + 180);
+    // 可查詢範圍：今天起往後 7 個整月（到該月月底）。與 lib/ai-service.js 一致。
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const futureDate = new Date(now.getFullYear(), now.getMonth() + 7 + 1, 0);
     const futureStr = futureDate.toISOString().slice(0, 10);
 
     const [settingsRes, articlesRes, tourTypesRes, groupsRes] = await Promise.all([
@@ -180,11 +173,11 @@ export async function POST(req: NextRequest) {
     }
 
     sections.push({
-      title: `5.5 近期已開團清單（今天起 180 天內，共 ${upcomingGroupsRaw.length} 團）`,
+      title: `5.5 近期已開團清單（今天起 7 個月內，共 ${upcomingGroupsRaw.length} 團）`,
       source: "groups",
       content: upcomingGroupsRaw.length > 0
-        ? `## 📅 近期已開團清單（今天起 180 天內，可直接引用）\n${upcomingFormatted.join("\n")}\n\n注意：\n・這份清單是「已排定的併團」。客人若問通用問題可直接從這引用日期+剩餘名額\n・客人若問特定日期能否加入，仍要呼叫 check_tour_availability 拿即時資料\n・並團必須從 start_date 第一天加入，不能中途插入\n・已滿團不要推薦`
-        : `## 📅 近期已開團清單\n（未來 180 天內目前沒有已排定的併團）`,
+        ? `## 📅 近期已開團清單（今天起 7 個月內，可直接引用）\n${upcomingFormatted.join("\n")}\n\n注意：\n・這份清單是「已排定的併團」。客人若問通用問題可直接從這引用日期+剩餘名額\n・客人若問特定日期能否加入，仍要呼叫 check_tour_availability 拿即時資料\n・並團必須從 start_date 第一天加入，不能中途插入\n・已滿團不要推薦`
+        : `## 📅 近期已開團清單\n（未來 7 個月內目前沒有已排定的併團）`,
     });
 
     sections.push({

@@ -1022,7 +1022,7 @@ export default function CalendarPage() {
                 </div>
                 <div className="space-y-1.5">
                   <Label>End Date *</Label>
-                  <DatePicker value={dayoffEditData.end_date} onChange={(v) => setDayoffEditData((p) => p ? { ...p, end_date: v } : p)} />
+                  <DatePicker value={dayoffEditData.end_date} onChange={(v) => setDayoffEditData((p) => p ? { ...p, end_date: v } : p)} defaultMonth={dayoffEditData.start_date} />
                 </div>
               </div>
             </div>
@@ -1072,7 +1072,7 @@ export default function CalendarPage() {
               </div>
               <div className="space-y-1.5">
                 <Label>End Date *</Label>
-                <DatePicker value={quickAddForm.end_date} onChange={(v) => setQuickAddForm((p) => ({ ...p, end_date: v }))} />
+                <DatePicker value={quickAddForm.end_date} onChange={(v) => setQuickAddForm((p) => ({ ...p, end_date: v }))} defaultMonth={quickAddForm.start_date} />
               </div>
             </div>
             {quickAddType === "dayoff" ? (

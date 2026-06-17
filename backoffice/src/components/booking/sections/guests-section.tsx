@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { Trash2, Pencil, Upload } from "lucide-react";
+import { Trash2, Pencil, Upload, Users } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -251,7 +251,7 @@ export function GuestsSection({ bookingId }: { bookingId: string }) {
     <div className="rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
       <div className="flex items-center justify-between border-b border-[#e5e7eb] px-5 py-3">
         <div className="flex items-center gap-2">
-          <h3 className="text-sm font-semibold text-[#111827]">Guests</h3>
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-[#111827]"><Users className="h-4 w-4 text-[#74a2b4]" />Guests</h3>
           <Badge variant="outline">{activePax} pax</Badge>
         </div>
         <div className="flex items-center gap-2">

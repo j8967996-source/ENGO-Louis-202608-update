@@ -278,7 +278,7 @@ export function RevenueRecognitionTab() {
           </div>
           <div className="space-y-1">
             <Label className="text-xs">End Date</Label>
-            <DatePicker value={endDate} onChange={setEndDate} />
+            <DatePicker value={endDate} onChange={setEndDate} defaultMonth={startDate} />
           </div>
           <div className="space-y-1">
             <Label className="text-xs">Booking No.</Label>
