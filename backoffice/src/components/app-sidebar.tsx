@@ -7,15 +7,17 @@ import { formatDateTime } from "@/lib/utils";
 import {
   CalendarDays, BookOpen, Users, Map, ScanLine,
   Compass, UserCheck, Package, Tag, CreditCard, UserCog, Layers,
-  MessageSquare, Bot, Database, Waves, ChevronLeft, ChevronDown, Receipt, Calculator, Hotel,
+  MessageSquare, Bot, Database, Waves, ChevronLeft, ChevronDown, Receipt, Calculator, Hotel, LayoutDashboard, ClipboardList,
 } from "lucide-react";
 import { useSidebar } from "./sidebar-context";
 import { canAccessPath, type Role } from "@/lib/permissions";
 
 const transactionItems = [
+  { title: "Dashboard",       href: "/dashboard",       icon: LayoutDashboard },
   { title: "Calendar",        href: "/",               icon: CalendarDays },
   { title: "Bookings",        href: "/bookings",        icon: BookOpen },
   { title: "Groups",          href: "/groups",          icon: Users },
+  { title: "Registrations",   href: "/registrations",   icon: ClipboardList },
   { title: "Bills",           href: "/bills",           icon: Receipt },
   { title: "Reconciliation",  href: "/reconciliation",  icon: ScanLine },
 ];

@@ -16,6 +16,9 @@ export const ROLE_LABELS: Record<Role, string> = {
 // 沒列到的路徑視為「全部已登入者都能進」(例: 首頁 /, /bookings)
 // viewer 全部可進但不在任何 ACTION_RULES 裡 → 自然就是純讀
 const ROUTE_RULES: { prefix: string; allowed: Role[] }[] = [
+  { prefix: "/dashboard",              allowed: ["admin"] },   // 儀表板: 只給 admin
+  { prefix: "/registrations/form-settings", allowed: ["admin", "customer_service"] },  // 編輯表單
+  { prefix: "/registrations",          allowed: ["admin", "customer_service", "viewer"] },  // 線上報名
   // Masters: 細部規則先列, 越長越優先
   { prefix: "/masters/users",          allowed: ["admin", "tour_guide", "customer_service", "accountant", "viewer"] },
   { prefix: "/masters/guides",         allowed: ["admin", "tour_guide", "viewer"] },
