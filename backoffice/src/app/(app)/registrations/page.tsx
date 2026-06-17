@@ -5,7 +5,11 @@ import { createClient } from "@/lib/supabase/client";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { Pencil, Copy } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Pencil, Copy, FilePlus } from "lucide-react";
+import { naturalSortByCode } from "@/lib/natural-sort";
 import { formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -22,8 +26,10 @@ interface Reg {
   travelers: Traveler[];
   status: string;
   staff_note: string | null;
+  matched_booking_id: string | null;
   created_at: string;
 }
+interface TourType { id: string; code: string; name: string }
 
 // 高風險 = 有重大病史 / 不會游泳 / 孕婦行動不便 / 慢性病
 function travelerRisk(t: Traveler): boolean {
@@ -34,12 +40,79 @@ export default function RegistrationsPage() {
   const supabase = createClient();
   const [rows, setRows] = useState<Reg[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const [tourTypes, setTourTypes] = useState<TourType[]>([]);
+  // 建立訂單對話框
+  const [createFor, setCreateFor] = useState<Reg | null>(null);
+  const [cForm, setCForm] = useState({ tour_type_id: "", start_date: "", end_date: "" });
+  const [creating, setCreating] = useState(false);
 
   const fetchRows = useCallback(async () => {
     const { data } = await supabase.from("registrations").select("*").order("created_at", { ascending: false });
     setRows((data as Reg[]) || []);
   }, []);
   useEffect(() => { fetchRows(); }, [fetchRows]);
+  useEffect(() => {
+    supabase.from("tour_types").select("id, code, name").eq("active", true).neq("code", "CUSTOM").order("code")
+      .then(({ data }) => setTourTypes(naturalSortByCode((data as TourType[]) || [])));
+  }, [supabase]);
+
+  function openCreate(r: Reg) {
+    const d = r.preferred_date || new Date().toISOString().slice(0, 10);
+    setCForm({ tour_type_id: "", start_date: d, end_date: d });
+    setCreateFor(r);
+  }
+
+  async function doCreate() {
+    if (!createFor) return;
+    if (!cForm.tour_type_id) { toast.error("請選團型"); return; }
+    if (!cForm.start_date || !cForm.end_date) { toast.error("請填起訖日"); return; }
+    if (cForm.end_date < cForm.start_date) { toast.error("迄日不能早於出發日"); return; }
+    setCreating(true);
+    const r = createFor;
+    // 產 booking_number: BK-yyMMdd-seq
+    const [yy, mm, dd] = cForm.start_date.split("-");
+    const prefix = `BK-${yy.slice(2)}${mm}${dd}`;
+    const { count } = await supabase.from("bookings").select("id", { count: "exact", head: true }).like("booking_number", `${prefix}%`);
+    const booking_number = `${prefix}-${String((count || 0) + 1).padStart(3, "0")}`;
+    // 健康摘要 → special_notes
+    const healthLines = r.travelers
+      .filter((t) => (t.conditions?.length ?? 0) > 0 || t.pregnant || t.allergy?.trim() || t.other?.trim() || t.can_swim === "不會")
+      .map((t) => {
+        const flags = [
+          ...(t.conditions ?? []),
+          t.pregnant ? `懷孕${t.pregnancy_weeks ? `${t.pregnancy_weeks}週` : ""}` : "",
+          t.can_swim === "不會" ? "不會游泳" : "",
+          t.allergy?.trim() ? `過敏:${t.allergy}` : "",
+          t.other?.trim() ? `其他:${t.other}` : "",
+        ].filter(Boolean);
+        return `${t.name_zh || t.name_en || "?"}: ${flags.join("、")}`;
+      });
+    const notes = [r.tour_note, healthLines.length ? `【健康需注意】\n${healthLines.join("\n")}` : ""].filter(Boolean).join("\n\n") || null;
+
+    const { data, error } = await supabase.from("bookings").insert({
+      booking_number,
+      start_date: cForm.start_date,
+      end_date: cForm.end_date,
+      representative_name: r.rep_name,
+      representative_contact: r.rep_contact,
+      tour_type_id: cForm.tour_type_id,
+      status: "open",
+      special_notes: notes,
+    }).select("id").single();
+    if (error) { toast.error(`建立失敗: ${error.message}`); setCreating(false); return; }
+    const bookingId = (data as { id: string }).id;
+    // 旅客 → guests (name_en NOT NULL)
+    const guests = r.travelers.filter((t) => t.name_en?.trim()).map((t) => ({
+      booking_id: bookingId, name_zh: t.name_zh || null, name_en: t.name_en, gender: t.gender || null, birthday: t.birthday || null,
+    }));
+    if (guests.length) await supabase.from("guests").insert(guests);
+    // pax (容錯: 沒 migration 也不影響)
+    await supabase.from("bookings").update({ pax: r.travelers.length } as Record<string, unknown>).eq("id", bookingId);
+    // 標記報名已配對
+    await supabase.from("registrations").update({ status: "handled", matched_booking_id: bookingId, updated_at: new Date().toISOString() }).eq("id", r.id);
+    toast.success("已建立訂單,前往補齊資料");
+    window.location.href = `/bookings/${bookingId}`;
+  }
 
   async function setStatus(id: string, status: string) {
     const { error } = await supabase.from("registrations").update({ status, updated_at: new Date().toISOString() }).eq("id", id);
@@ -100,13 +173,16 @@ export default function RegistrationsPage() {
 
               {r.tour_note && <div className="mt-1 text-xs text-muted-foreground">備註:{r.tour_note}</div>}
 
-              <div className="mt-2 flex gap-2">
+              <div className="mt-2 flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" onClick={() => setOpen((p) => { const n = new Set(p); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; })}>
                   {isOpen ? "收合" : "看旅客明細"}
                 </Button>
+                {r.matched_booking_id
+                  ? <a href={`/bookings/${r.matched_booking_id}`} className={buttonVariants({ size: "sm", variant: "outline" })}>看訂單</a>
+                  : <Button size="sm" onClick={() => openCreate(r)}><FilePlus className="mr-1.5 h-4 w-4" />建立訂單</Button>}
                 {r.status === "handled"
                   ? <Button size="sm" variant="outline" onClick={() => setStatus(r.id, "new")}>標回「新」</Button>
-                  : <Button size="sm" onClick={() => setStatus(r.id, "handled")}>標為已處理</Button>}
+                  : <Button size="sm" variant="outline" onClick={() => setStatus(r.id, "handled")}>標為已處理</Button>}
               </div>
 
               {isOpen && (
@@ -135,6 +211,44 @@ export default function RegistrationsPage() {
           </Card>
         );
       })}
+
+      {/* 建立訂單對話框 — 補團型/起訖日, 其餘從報名帶入 */}
+      <Dialog open={!!createFor} onOpenChange={(o) => !o && setCreateFor(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>建立訂單</DialogTitle></DialogHeader>
+          {createFor && (
+            <div className="space-y-3 py-1">
+              <div className="rounded-md bg-muted/50 p-3 text-sm">
+                <div className="font-semibold">{createFor.rep_name} · {createFor.rep_contact}</div>
+                <div className="mt-0.5 text-xs text-muted-foreground">{createFor.travelers.length} 位旅客將一併帶入訂單</div>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs">團型 *</Label>
+                <select className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none focus:border-[#74a2b4]"
+                  value={cForm.tour_type_id} onChange={(e) => setCForm({ ...cForm, tour_type_id: e.target.value })}>
+                  <option value="">選團型…</option>
+                  {tourTypes.map((t) => <option key={t.id} value={t.id}>{t.code} - {t.name}</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">出發日 *</Label>
+                  <Input type="date" value={cForm.start_date} onChange={(e) => setCForm({ ...cForm, start_date: e.target.value })} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">迄日 *</Label>
+                  <Input type="date" value={cForm.end_date} onChange={(e) => setCForm({ ...cForm, end_date: e.target.value })} />
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">建立後會帶入代表人、旅客名單、健康摘要(放備註),並標記此報名為已配對。</p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateFor(null)}>取消</Button>
+            <Button onClick={doCreate} disabled={creating}>{creating ? "建立中…" : "建立訂單"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
