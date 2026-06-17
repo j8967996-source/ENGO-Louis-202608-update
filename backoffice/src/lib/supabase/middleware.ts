@@ -45,8 +45,12 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // If no session and not on login page, redirect to login
-  if (!user && !request.nextUrl.pathname.startsWith("/login")) {
+  // If no session and not on a public page (login / register 公開報名表), redirect to login
+  const isPublic =
+    request.nextUrl.pathname.startsWith("/login") ||
+    request.nextUrl.pathname.startsWith("/register") ||
+    request.nextUrl.pathname.startsWith("/health-consent"); // 公開下載的健康同意書
+  if (!user && !isPublic) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);
