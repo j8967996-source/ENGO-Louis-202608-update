@@ -131,7 +131,7 @@ export function CostTab({ booking }: { booking: BookingData }) {
                   </a>
                 </TableCell>
                 <TableCell>
-                  <Badge variant="outline" className={r.type === "Reimbursement" ? "border-purple-300 text-purple-700 text-[10px]" : "border-blue-300 text-blue-700 text-[10px]"}>
+                  <Badge variant="outline" className={r.type === "Reimbursement" ? "border-[#d8c9e0] bg-[#f7f3fa] text-[#7d5a96] text-[10px]" : "border-blue-300 text-blue-700 text-[10px]"}>
                     {r.type}
                   </Badge>
                 </TableCell>

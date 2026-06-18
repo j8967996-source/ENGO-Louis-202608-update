@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { AlertTriangle } from "lucide-react";
+import { Plane, Hotel } from "lucide-react";
 import { useRole } from "@/components/role-provider";
 import { can, canAccessPath } from "@/lib/permissions";
 
@@ -227,7 +227,7 @@ export default function BookingsListPage() {
           {canAccessPath(role, "/bills") && (
             <button
               onClick={gotoNewReimbursement}
-              className="rounded-lg border border-purple-300 bg-white px-4 py-2 text-sm font-medium text-purple-700 hover:bg-purple-50 transition-colors"
+              className="rounded-lg border border-transparent bg-[#9c84ab] px-4 py-2 text-sm font-medium text-white hover:bg-[#8a7298] transition-colors"
             >
               + Reimbursement{selected.size > 0 ? ` (${selected.size})` : ""}
             </button>
@@ -250,7 +250,7 @@ export default function BookingsListPage() {
         </div>
         <div className="space-y-1">
           <Label className="text-xs">End Date</Label>
-          <DatePicker value={endDate} onChange={setEndDate} />
+          <DatePicker value={endDate} onChange={setEndDate} defaultMonth={startDate} />
         </div>
         <div className="space-y-1">
           <Label className="text-xs">Status</Label>
@@ -345,25 +345,19 @@ export default function BookingsListPage() {
                         const noRoom = b.hotel_reservations?.length === 0;
                         const noFlight = (b.flights || []).filter((f) => f.flight_time).length < 2;
                         if (!noRoom && !noFlight) return null;
-                        // 顏色分流: 兩個都缺 = 紅, 只缺房 = 黃, 只缺飛機 = 橘 (一眼分辨缺哪個)
-                        let color: string;
-                        let title: string;
-                        if (noRoom && noFlight) {
-                          color = "bg-red-100 text-red-700";
-                          title = "No rooms · Flight time missing";
-                        } else if (noRoom) {
-                          color = "bg-yellow-100 text-yellow-700";
-                          title = "No rooms";
-                        } else {
-                          color = "bg-orange-100 text-orange-700";
-                          title = "Flight time missing";
-                        }
+                        // 用圖示直接表達缺什麼: 房子=缺住宿, 飛機=缺機票時間 (各自獨立顯示)
                         return (
-                          <span
-                            title={title}
-                            className={`inline-flex h-4 w-4 items-center justify-center rounded-full ${color}`}
-                          >
-                            <AlertTriangle className="h-2.5 w-2.5" strokeWidth={2.5} />
+                          <span className="inline-flex items-center gap-1">
+                            {noRoom && (
+                              <span title="缺住宿" className="inline-flex text-orange-500">
+                                <Hotel className="h-3.5 w-3.5" strokeWidth={2.25} />
+                              </span>
+                            )}
+                            {noFlight && (
+                              <span title="缺機票時間" className="inline-flex text-orange-500">
+                                <Plane className="h-3.5 w-3.5" strokeWidth={2.25} />
+                              </span>
+                            )}
                           </span>
                         );
                       })()}
@@ -414,7 +408,7 @@ export default function BookingsListPage() {
                         <Badge variant="secondary" className={
                           completed
                             ? "bg-green-100 text-green-700 border-transparent"
-                            : "bg-red-100 text-red-600 border-transparent"
+                            : "bg-[#e3dced] text-[#4b5563] border-transparent"
                         }>
                           {completed ? "Completed" : "Not yet"}
                         </Badge>

@@ -25,7 +25,7 @@ export function Dashboard() {
       .then(({ data }) => setRows((data as unknown as BookingRow[]) || []));
   }, []);
 
-  if (!rows) return <div className="text-sm text-muted-foreground">載入中…</div>;
+  if (!rows) return <div className="text-sm text-muted-foreground">Loading…</div>;
 
   // 每筆 booking 來客數 = 非取消旅客數
   const paxOf = (b: BookingRow) => b.guests?.filter((x) => !x.is_cancelled).length ?? 0;
@@ -60,20 +60,20 @@ export function Dashboard() {
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold">Dashboard</h1>
-        <p className="text-xs text-muted-foreground">依出發月份統計。來客數 = 非取消旅客數。</p>
+        <p className="text-xs text-muted-foreground">By departure month. Pax = non-cancelled travelers.</p>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <StatCard label="總來客數" value={`${totalPax.toLocaleString()} 人`} />
-        <StatCard label="總訂單數" value={`${totalBookings.toLocaleString()} 筆`} />
-        <StatCard label="總營收" value={`NT$ ${Math.round(totalRev).toLocaleString()}`} />
+        <StatCard label="Total Pax" value={`${totalPax.toLocaleString()}`} />
+        <StatCard label="Total Bookings" value={`${totalBookings.toLocaleString()}`} />
+        <StatCard label="Total Revenue" value={`NT$ ${Math.round(totalRev).toLocaleString()}`} />
       </div>
 
       <Card>
-        <CardHeader><CardTitle className="text-base">每月來客數</CardTitle></CardHeader>
+        <CardHeader><CardTitle className="text-base">Monthly Pax</CardTitle></CardHeader>
         <CardContent className="space-y-1.5">
           {months.length === 0 ? (
-            <div className="text-sm text-muted-foreground">沒有資料</div>
+            <div className="text-sm text-muted-foreground">No data</div>
           ) : (
             months.map((m) => (
               <div key={m.month} className="flex items-center gap-2 text-xs">
@@ -88,16 +88,16 @@ export function Dashboard() {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
-          <CardHeader><CardTitle className="text-base">月報表</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base">Monthly Report</CardTitle></CardHeader>
           <CardContent>
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b text-left text-xs text-muted-foreground">
-                  <th className="py-1.5">月份</th>
-                  <th className="py-1.5 text-right">來客數</th>
-                  <th className="py-1.5 text-right">訂單</th>
-                  <th className="py-1.5 text-right">營收</th>
-                  <th className="py-1.5 text-right">每人均</th>
+                  <th className="py-1.5">Month</th>
+                  <th className="py-1.5 text-right">Pax</th>
+                  <th className="py-1.5 text-right">Bookings</th>
+                  <th className="py-1.5 text-right">Revenue</th>
+                  <th className="py-1.5 text-right">Per Pax</th>
                 </tr>
               </thead>
               <tbody>
@@ -116,7 +116,7 @@ export function Dashboard() {
         </Card>
 
         <Card>
-          <CardHeader><CardTitle className="text-base">團型來客數</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base">Pax by Tour Type</CardTitle></CardHeader>
           <CardContent className="space-y-1.5">
             {tours.map(([code, n]) => (
               <div key={code} className="flex items-center gap-2 text-xs">

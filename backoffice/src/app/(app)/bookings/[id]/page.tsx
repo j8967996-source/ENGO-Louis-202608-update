@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Trash2, ChevronDown, ClipboardList, Receipt, FileText, CalendarCheck, Wallet, Package } from "lucide-react";
+import { Trash2, ChevronDown, ClipboardList, Receipt, FileText, CalendarCheck, Wallet, Package, Hotel, Plane } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
 import { useUserMap } from "@/lib/use-user-map";
@@ -549,19 +549,19 @@ export default function BookingDetailPage() {
                 {noRooms && (
                   <Badge
                     variant="secondary"
-                    className="bg-amber-100 text-amber-700 hover:bg-amber-200 border-transparent"
+                    className="gap-1 bg-orange-100 text-orange-700 hover:bg-orange-200 border-transparent"
                     title="No hotel reservation yet — add one in the Hotel section"
                   >
-                    ⚠ No rooms
+                    <Hotel className="h-3 w-3" strokeWidth={2.25} /> No rooms
                   </Badge>
                 )}
                 {noFlightTime && (
                   <Badge
                     variant="secondary"
-                    className="bg-amber-100 text-amber-700 hover:bg-amber-200 border-transparent"
+                    className="gap-1 bg-orange-100 text-orange-700 hover:bg-orange-200 border-transparent"
                     title="Flight time missing — need pickup + dropoff with times"
                   >
-                    ⚠ No flight time
+                    <Plane className="h-3 w-3" strokeWidth={2.25} /> No flight time
                   </Badge>
                 )}
                 {capacityShort && (
@@ -580,7 +580,7 @@ export default function BookingDetailPage() {
             <Badge variant="secondary" className={
               reimbursementCompleted
                 ? "bg-green-100 text-green-700 border-transparent"
-                : "bg-red-100 text-red-600 border-transparent"
+                : "bg-[#e3dced] text-[#4b5563] border-transparent"
             }>
               {reimbursementCompleted ? "Reimbursement: Completed" : "Reimbursement: Not yet"}
             </Badge>

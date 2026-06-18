@@ -64,6 +64,7 @@ const NOTIFICATION_EMOJI: Record<string, string> = {
   booking_starting_tomorrow: "📋",
   early_flight_tomorrow: "✈️",
   flight_time_missing: "⏰",
+  registration_created: "📝",
 };
 
 export function AppSidebar({ username, role }: { username: string; role: Role | null }) {
@@ -277,6 +278,9 @@ export function AppSidebar({ username, role }: { username: string; role: Role | 
                         if (!n.is_read) setRead(n.id, true);
                         if (n.booking_id) {
                           router.push(`/bookings/${n.booking_id}`);
+                          setShowNotifications(false);
+                        } else if (n.type === "registration_created") {
+                          router.push("/registrations");
                           setShowNotifications(false);
                         }
                       }}

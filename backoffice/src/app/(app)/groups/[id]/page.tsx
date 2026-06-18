@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useUnsavedWarning } from "@/hooks/use-unsaved-warning";
 import { checkGuideConflicts, formatConflicts } from "@/lib/guide-conflicts";
 import { naturalSortByCode } from "@/lib/natural-sort";
-import { Trash2, Users, CalendarDays, BedDouble, AlertTriangle } from "lucide-react";
+import { Trash2, Users, CalendarDays, BedDouble, AlertTriangle, PlaneLanding, PlaneTakeoff, StickyNote, Wallet, Cake, CheckCircle2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useUserMap } from "@/lib/use-user-map";
 import { formatDateTime } from "@/lib/utils";
@@ -93,6 +93,9 @@ export default function GroupDetailPage() {
   const [bookings, setBookings] = useState<BookingSummary[]>([]);
   const [tourTypes, setTourTypes] = useState<TourType[]>([]);
   const [guides, setGuides] = useState<Guide[]>([]);
+  // propertyID -> 飯店名稱 後備對照 (舊同步可能只存 propertyID 沒帶 propertyName)
+  const [propMap, setPropMap] = useState<Record<string, string>>({});
+  const hotelName = (d: any) => d?.propertyName || propMap[String(d?.propertyID)] || "Hotel";
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -111,6 +114,15 @@ export default function GroupDetailPage() {
   });
   const [selectedGuides, setSelectedGuides] = useState<string[]>([]);
   const [selectedHelpers, setSelectedHelpers] = useState<string[]>([]);
+
+  // 載入 propertyID -> 名稱 對照 (給沒帶 propertyName 的舊資料當後備)
+  useEffect(() => {
+    supabase.from("hotel_properties").select("name, cloudbeds_property_id").then(({ data }) => {
+      const m: Record<string, string> = {};
+      (data || []).forEach((h: any) => { if (h.cloudbeds_property_id) m[String(h.cloudbeds_property_id)] = h.name; });
+      setPropMap(m);
+    });
+  }, [supabase]);
 
   useEffect(() => {
     Promise.all([
@@ -419,7 +431,7 @@ export default function GroupDetailPage() {
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium text-[#6b7280]">End Date *</Label>
-                <DatePicker value={form.end_date} onChange={(v) => setForm((p) => ({ ...p, end_date: v }))} />
+                <DatePicker value={form.end_date} onChange={(v) => setForm((p) => ({ ...p, end_date: v }))} defaultMonth={form.start_date} />
               </div>
             </div>
 
@@ -561,7 +573,6 @@ export default function GroupDetailPage() {
                   ) : bookings.map((b) => {
                     const pickup = b.flights.find((f) => f.type === "pickup");
                     const dropoff = b.flights.find((f) => f.type === "dropoff");
-                    const flightStr = (f: typeof pickup) => f ? `${f.flight_date} ${f.flight_time ? f.flight_time.slice(0,5) : ""} ${f.departure_airport}→${f.arrival_airport}` : "-";
                     const isFlightOutOfRange = (f: typeof pickup, type: "pickup" | "dropoff") => {
                       if (!f || !group.start_date || !group.end_date) return false;
                       const fDate = f.flight_date;
@@ -569,10 +580,29 @@ export default function GroupDetailPage() {
                       if (type === "dropoff") return fDate < group.start_date || fDate > group.end_date;
                       return false;
                     };
+                    // 航班小卡: 標籤 / 時間(粗體) / 航線 三層分開, 好閱讀
+                    const renderFlight = (f: typeof pickup, type: "pickup" | "dropoff") => {
+                      if (!f) return null;
+                      const out = isFlightOutOfRange(f, type);
+                      const Icon = type === "pickup" ? PlaneLanding : PlaneTakeoff;
+                      return (
+                        <div className={`rounded-md border px-2.5 py-1 leading-tight ${out ? "border-orange-200 bg-orange-50" : "border-sky-200 bg-sky-50"}`}>
+                          <div className={`flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide ${out ? "text-orange-600" : "text-[#0284c7]"}`}>
+                            <Icon className="h-3 w-3" />{type === "pickup" ? "Arrival" : "Departure"}
+                          </div>
+                          <div className="text-[#374151]">
+                            <span className="text-sm font-bold tabular-nums">{f.flight_time ? f.flight_time.slice(0, 5) : "--:--"}</span>
+                            <span className="ml-1.5 text-[11px] text-[#6b7280] tabular-nums">{f.flight_date}</span>
+                          </div>
+                          <div className="text-[10px] font-medium tracking-wider text-[#6b7280]">{f.departure_airport} → {f.arrival_airport}</div>
+                        </div>
+                      );
+                    };
                     return (
                       <div key={b.id} className="overflow-hidden rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
                         {/* Booking header */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7eb] bg-[#f9fafb] px-4 py-2.5">
+                        <div className="border-b border-[#e5e7eb] bg-[#f9fafb] px-4 py-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-3">
                             <a href={`/bookings/${b.id}?from=group`} className="text-sm font-semibold text-[#74a2b4] hover:underline">{b.booking_number}</a>
                             {(() => {
@@ -603,40 +633,51 @@ export default function GroupDetailPage() {
                                 </span>
                               );
                             })()}
-                            <span className="text-sm font-medium text-[#374151]">{b.representative_name}</span>
+                            <span className="text-sm font-bold text-[#111827]">{b.representative_name}</span>
                             {b.representative_contact && <span className="text-sm text-[#6b7280]">{b.representative_contact}</span>}
                             <span className="rounded-full bg-[#e5e7eb] px-2 py-0.5 text-xs text-[#6b7280]">{b.guest_count} pax</span>
                           </div>
                           <div className="flex items-center gap-4">
-                            <div className="flex items-center gap-3 text-xs font-medium">
-                              {pickup && (
-                                <span className={isFlightOutOfRange(pickup, "pickup") ? "text-orange-500" : "text-[#0284c7]"}>
-                                  ✈ Arrival {flightStr(pickup)}
-                                </span>
-                              )}
-                              {dropoff && (
-                                <span className={isFlightOutOfRange(dropoff, "dropoff") ? "text-orange-500" : "text-[#0284c7]"}>
-                                  ✈ Departure {flightStr(dropoff)}
-                                </span>
-                              )}
+                            <div className="flex items-center gap-2">
+                              {renderFlight(pickup, "pickup")}
+                              {renderFlight(dropoff, "dropoff")}
                             </div>
                             {b.revenue === 0 && b.payment === 0 ? null : b.balance > 0 ? (
-                              can(role, "folio.add") ? (
-                                <button
-                                  onClick={() => openQuickPayment(b)}
-                                  className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1 text-sm font-semibold text-amber-600 hover:bg-amber-100 transition-colors"
-                                >
-                                  💰 Balance ${b.balance.toLocaleString()}
-                                </button>
-                              ) : (
-                                <span className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-sm font-semibold text-amber-600">
-                                  💰 Balance ${b.balance.toLocaleString()}
-                                </span>
-                              )
+                              (() => {
+                                const inner = (
+                                  <>
+                                    <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-orange-600">
+                                      <Wallet className="h-3 w-3" />Balance
+                                    </div>
+                                    <div className="text-sm font-bold tabular-nums text-orange-700">${b.balance.toLocaleString()}</div>
+                                    <div className="text-[10px] font-medium tracking-wider text-orange-500">Unpaid</div>
+                                  </>
+                                );
+                                return can(role, "folio.add") ? (
+                                  <button onClick={() => openQuickPayment(b)} className="rounded-md border border-orange-200 bg-orange-50 px-2.5 py-1 text-left leading-tight hover:bg-orange-100 transition-colors">
+                                    {inner}
+                                  </button>
+                                ) : (
+                                  <div className="rounded-md border border-orange-200 bg-orange-50 px-2.5 py-1 leading-tight">{inner}</div>
+                                );
+                              })()
                             ) : (
-                              <span className="text-sm font-semibold text-emerald-600">✓ Paid</span>
+                              <div className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 leading-tight">
+                                <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-600">
+                                  <CheckCircle2 className="h-3 w-3" />Paid
+                                </div>
+                                <div className="text-sm font-bold tabular-nums text-emerald-700">$0</div>
+                                <div className="text-[10px] font-medium tracking-wider text-emerald-500">Settled</div>
+                              </div>
                             )}
                           </div>
+                          </div>
+                          {b.special_notes && (
+                            <div className="mt-2 flex items-start gap-1.5 text-xs text-[#6b7280]">
+                              <StickyNote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#9ca3af]" />
+                              <span>{b.special_notes}</span>
+                            </div>
+                          )}
                         </div>
                         {/* Guest table */}
                         <div className="overflow-x-auto">
@@ -669,7 +710,7 @@ export default function GroupDetailPage() {
                                   <td className="px-3 py-2 text-center text-[#6b7280]">{g.age ?? "-"}</td>
                                   <td className="px-3 py-2 text-[#6b7280]">
                                     {g.birthday
-                                      ? <span>{g.birthday} <span className="text-[10px] text-[#f59e0b]">🎂</span></span>
+                                      ? <span className="inline-flex items-center gap-1">{g.birthday}<Cake className="h-3 w-3 text-[#f59e0b]" /></span>
                                       : "-"}
                                   </td>
                                 </tr>
@@ -688,7 +729,7 @@ export default function GroupDetailPage() {
                                   <div className="min-w-0 flex-1 flex flex-col gap-1.5 md:flex-row md:items-start md:gap-4">
                                     {/* 左：飯店名 + 日期（桌機固定 260px，手機橫排）*/}
                                     <div className="flex flex-row items-center justify-between gap-2 md:w-[260px] md:shrink-0 md:flex-col md:items-start">
-                                      <span className="text-xs font-semibold text-[#111827]">{d.propertyName || "Hotel"}</span>
+                                      <span className="text-xs font-semibold text-[#111827]">{hotelName(d)}</span>
                                       {d.startDate && d.endDate && (
                                         <span className="text-xs font-semibold text-[#334155] shrink-0">{d.startDate} ~ {d.endDate}</span>
                                       )}
@@ -705,11 +746,6 @@ export default function GroupDetailPage() {
                                 </div>
                               );
                             })}
-                          </div>
-                        )}
-                        {b.special_notes && (
-                          <div className="border-t border-[#e5e7eb] px-4 py-2 text-xs text-[#6b7280]">
-                            📝 {b.special_notes}
                           </div>
                         )}
                       </div>

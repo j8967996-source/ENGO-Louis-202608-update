@@ -9,9 +9,12 @@ interface DatePickerProps {
   value: string; // YYYY-MM-DD
   onChange: (value: string) => void;
   placeholder?: string;
+  // 沒選值時, 日曆預設打開的月份 (YYYY-MM-DD)。起訖日配對時把起始日傳進來,
+  // 結束日的日曆就會跳到同月份, 不會停在今天。
+  defaultMonth?: string;
 }
 
-export function DatePicker({ value, onChange, placeholder = "Select date" }: DatePickerProps) {
+export function DatePicker({ value, onChange, placeholder = "Select date", defaultMonth }: DatePickerProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -45,7 +48,7 @@ export function DatePicker({ value, onChange, placeholder = "Select date" }: Dat
           <DayPicker
             mode="single"
             selected={selected}
-            defaultMonth={selected ?? new Date()}
+            defaultMonth={selected ?? (defaultMonth ? parseISO(defaultMonth) : new Date())}
             onSelect={(date) => {
               if (date) {
                 onChange(format(date, "yyyy-MM-dd"));

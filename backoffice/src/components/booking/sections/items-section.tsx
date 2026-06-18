@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { DatePicker } from "@/components/ui/date-picker";
-import { Trash2, Pencil, Plus, GripVertical, RefreshCw, AlertTriangle } from "lucide-react";
+import { Trash2, Pencil, Plus, GripVertical, RefreshCw, AlertTriangle, Package } from "lucide-react";
 import {
   DndContext, DragEndEvent, PointerSensor, useSensor, useSensors, closestCenter,
 } from "@dnd-kit/core";
@@ -450,7 +450,7 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
     <div className="rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
       <div className="flex items-center justify-between border-b border-[#e5e7eb] px-5 py-3">
         <div className="flex items-center gap-3">
-          <h3 className="text-sm font-semibold text-[#111827]">Items</h3>
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-[#111827]"><Package className="h-4 w-4 text-[#74a2b4]" />Items</h3>
           <span className="text-xs text-[#6b7280]">
             Total: <span className="font-semibold text-[#111827]">{grandTotal.toLocaleString()}</span>
           </span>
@@ -620,6 +620,7 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
                     <DatePicker
                       value={editEndDate}
                       onChange={(v) => setEditEndDate(v)}
+                      defaultMonth={editing.service_date || ""}
                     />
                     {editEndDate && editing?.service_date && editEndDate > editing.service_date && (
                       <p className="text-[11px] text-[#74a2b4]">

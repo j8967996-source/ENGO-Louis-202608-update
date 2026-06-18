@@ -97,7 +97,7 @@ export default function BillsListPage() {
         </div>
         <div className="space-y-1">
           <Label className="text-xs">End Date</Label>
-          <DatePicker value={endDate} onChange={setEndDate} />
+          <DatePicker value={endDate} onChange={setEndDate} defaultMonth={startDate} />
         </div>
         <Input
           className="w-64"
@@ -150,7 +150,7 @@ export default function BillsListPage() {
                   </a>
                 </TableCell>
                 <TableCell>
-                  <Badge variant="outline" className={b.type === "Reimbursement" ? "border-purple-300 text-purple-700" : "border-blue-300 text-blue-700"}>
+                  <Badge variant="outline" className={b.type === "Reimbursement" ? "border-[#d8c9e0] bg-[#f7f3fa] text-[#7d5a96]" : "border-blue-300 text-blue-700"}>
                     {b.type}
                   </Badge>
                 </TableCell>

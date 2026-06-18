@@ -102,7 +102,7 @@ export default function GroupsListPage() {
                     <a href={`/groups/${g.id}`} className="font-medium text-[#74a2b4] hover:underline">{g.group_number}</a>
                     {g.activeBookingCount === 0 && (
                       <Badge variant="secondary" className="bg-amber-100 text-amber-700 hover:bg-amber-200 border-transparent text-[10px] px-1.5 py-0" title="此團底下沒有任何有效訂單">
-                        空團
+                        Empty
                       </Badge>
                     )}
                   </div>

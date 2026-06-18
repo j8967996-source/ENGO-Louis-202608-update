@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { BedDouble, Trash2 } from "lucide-react";
+import { BedDouble, Trash2, RefreshCw } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { formatDateTime } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
@@ -43,6 +43,11 @@ export function HotelSection({
   const [syncing, setSyncing] = useState(false);
   const [viewMode, setViewMode] = useState<"list" | "detail">("list");
   const [configured, setConfigured] = useState<boolean | null>(null);
+  // propertyID -> 飯店名稱 後備對照 (有些舊同步只存了 propertyID 沒帶 propertyName)
+  const [propMap, setPropMap] = useState<Record<string, string>>({});
+
+  // 顯示用: 優先 reservation_data 的 propertyName, 沒有就用 propertyID 查主檔
+  const hotelName = (d: any) => d?.propertyName || propMap[String(d?.propertyID)] || "Hotel";
 
   const fetchReservations = useCallback(async () => {
     const { data } = await supabase
@@ -62,6 +67,15 @@ export function HotelSection({
       .then((d) => setConfigured(d.configured))
       .catch(() => setConfigured(false));
   }, []);
+
+  // 載入 propertyID -> 名稱 對照 (給沒帶 propertyName 的舊資料當後備)
+  useEffect(() => {
+    supabase.from("hotel_properties").select("name, cloudbeds_property_id").then(({ data }) => {
+      const m: Record<string, string> = {};
+      (data || []).forEach((h: any) => { if (h.cloudbeds_property_id) m[String(h.cloudbeds_property_id)] = h.name; });
+      setPropMap(m);
+    });
+  }, [supabase]);
 
   useEffect(() => {
     if (reservations.some((r) => r.reservation_data)) setViewMode("detail");
@@ -176,7 +190,7 @@ export function HotelSection({
     <div className="rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
       <div className="flex items-center justify-between border-b border-[#e5e7eb] px-5 py-3">
         <div className="flex items-center gap-3">
-          <h3 className="text-sm font-semibold text-[#111827]">Hotel Reservations</h3>
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-[#111827]"><BedDouble className="h-4 w-4 text-[#74a2b4]" />Hotel Reservations</h3>
           {configured === false && (
             <span className="text-[10px] text-amber-600">Cloudbeds not configured</span>
           )}
@@ -244,8 +258,8 @@ export function HotelSection({
                   <TableCell>
                     <div className="flex gap-2">
                       {configured && (
-                        <button onClick={() => syncOne(r)} disabled={syncing} className="text-xs text-[#74a2b4] hover:underline disabled:opacity-50">
-                          Sync
+                        <button onClick={() => syncOne(r)} disabled={syncing} title="Sync" className="text-[#74a2b4] hover:text-[#628d9e] disabled:opacity-50">
+                          <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
                         </button>
                       )}
                       <button onClick={() => removeReservation(r.id)} className="text-[#d1d5db] hover:text-red-500 transition-colors">
@@ -282,7 +296,7 @@ export function HotelSection({
                   <div key={r.id} className="rounded-lg border border-[#e5e7eb] p-4">
                     <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
                       <div>
-                        <div className="text-sm font-semibold text-[#111827]">{d.propertyName || "Hotel"}</div>
+                        <div className="text-sm font-semibold text-[#111827]">{hotelName(d)}</div>
                         <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                           <span className="font-mono text-[11px] text-[#9ca3af]">{r.cloudbed_reservation_id}</span>
                           {d.status && (
@@ -294,8 +308,8 @@ export function HotelSection({
                       </div>
                       <div className="flex items-center gap-2">
                         {configured && (
-                          <button onClick={() => syncOne(r)} disabled={syncing} className="text-xs text-[#74a2b4] hover:underline disabled:opacity-50">
-                            Sync
+                          <button onClick={() => syncOne(r)} disabled={syncing} title="Sync" className="text-[#74a2b4] hover:text-[#628d9e] disabled:opacity-50">
+                            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
                           </button>
                         )}
                         <span className="text-[10px] text-[#9ca3af]">

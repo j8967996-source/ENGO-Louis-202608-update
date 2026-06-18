@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { Trash2, Pencil } from "lucide-react";
+import { Trash2, Pencil, Plane } from "lucide-react";
 import { DatePicker } from "@/components/ui/date-picker";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
@@ -96,6 +96,8 @@ export function FlightsSection({ bookingId, startDate, endDate, groupStartDate, 
   const [flights, setFlights] = useState<Flight[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingFlight, setEditingFlight] = useState<Flight | null>(null); // for single edit
+  const [deleteTarget, setDeleteTarget] = useState<Flight | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [pickup, setPickup] = useState<FlightForm>(emptyForm());
   const [dropoff, setDropoff] = useState<FlightForm>(emptyForm());
   const [saving, setSaving] = useState(false);
@@ -188,9 +190,12 @@ export function FlightsSection({ bookingId, startDate, endDate, groupStartDate, 
     setSaving(false);
   }
 
-  async function handleDelete(id: string) {
-    if (!confirm("Delete this flight?")) return;
-    await supabase.from("flights").delete().eq("id", id);
+  async function handleDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    await supabase.from("flights").delete().eq("id", deleteTarget.id);
+    setDeleteTarget(null);
+    setDeleting(false);
     fetchFlights();
   }
 
@@ -199,7 +204,7 @@ export function FlightsSection({ bookingId, startDate, endDate, groupStartDate, 
   return (
     <div className="rounded-xl border border-[#e5e7eb] bg-white shadow-sm shadow-black/[0.03]">
       <div className="flex items-center justify-between border-b border-[#e5e7eb] px-5 py-3">
-        <h3 className="text-sm font-semibold text-[#111827]">Flights</h3>
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-[#111827]"><Plane className="h-4 w-4 text-[#74a2b4]" />Flights</h3>
         <button onClick={openNew} className="rounded-md bg-[#74a2b4] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#628d9e]">
           + Add Flight
         </button>
@@ -224,7 +229,9 @@ export function FlightsSection({ bookingId, startDate, endDate, groupStartDate, 
             return (
               <TableRow key={f.id} className={outside ? "bg-amber-50" : ""}>
                 <TableCell>
-                  <Badge variant={f.type === "pickup" ? "default" : "secondary"}>
+                  <Badge variant="secondary" className={f.type === "pickup"
+                    ? "bg-sky-600 text-white border-transparent hover:bg-sky-600"
+                    : "bg-sky-100 text-sky-700 border-transparent hover:bg-sky-100"}>
                     {f.type === "pickup" ? "Pickup" : "Dropoff"}
                   </Badge>
                 </TableCell>
@@ -245,7 +252,7 @@ export function FlightsSection({ bookingId, startDate, endDate, groupStartDate, 
                     <Button variant="ghost" size="sm" onClick={() => openEdit(f)}>
                       <Pencil className="h-3.5 w-3.5" />
                     </Button>
-                    <Button variant="ghost" size="sm" className="text-red-400 hover:text-red-600 hover:bg-red-50" onClick={() => handleDelete(f.id)}>
+                    <Button variant="ghost" size="sm" className="text-red-400 hover:text-red-600 hover:bg-red-50" onClick={() => setDeleteTarget(f)}>
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   </div>
@@ -278,6 +285,20 @@ export function FlightsSection({ bookingId, startDate, endDate, groupStartDate, 
             <button onClick={handleSave} disabled={saving} className="rounded-md bg-[#74a2b4] px-4 py-2 text-sm font-medium text-white hover:bg-[#628d9e] disabled:opacity-50">
               {saving ? "Saving..." : "Save"}
             </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 刪除航班確認 (跟 Guests 同款系統小視窗) */}
+      <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader><DialogTitle>Delete Flight</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            {deleteTarget ? `${deleteTarget.type === "pickup" ? "Pickup" : "Dropoff"} ${deleteTarget.flight_date}` : ""} — This action cannot be undone.
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={deleting} onClick={handleDelete}>{deleting ? "Deleting…" : "Delete"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
