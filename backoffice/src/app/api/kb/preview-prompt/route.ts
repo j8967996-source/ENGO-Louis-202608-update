@@ -64,7 +64,10 @@ function filterRelevantArticles(articles: any[], _userMessage?: string): any[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const { userMessage } = await req.json().catch(() => ({}));
+    const body = await req.json().catch(() => ({}));
+    const userMessage: string | undefined = body.userMessage;
+    // 預覽要模擬哪個階段（報名前/後）；預設報名前
+    const stage: "pre" | "post" = body.stage === "post" ? "post" : "pre";
 
     const supabase = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -78,8 +81,8 @@ export async function POST(req: NextRequest) {
     const futureStr = futureDate.toISOString().slice(0, 10);
 
     const [settingsRes, articlesRes, tourTypesRes, groupsRes] = await Promise.all([
-      supabase.from("kb_settings").select("system_prompt").limit(1).single(),
-      supabase.from("kb_articles").select("question, answer, keywords, category, images").eq("active", true).order("sort_order"),
+      supabase.from("kb_settings").select("system_prompt, instructions_pre, instructions_post").limit(1).single(),
+      supabase.from("kb_articles").select("question, answer, keywords, category, images, stage").eq("active", true).order("sort_order"),
       supabase.from("tour_types").select("code, name").eq("active", true).order("code"),
       supabase
         .from("groups")
@@ -90,8 +93,12 @@ export async function POST(req: NextRequest) {
     ]);
 
     const dbPrompt: string = settingsRes.data?.system_prompt || "";
+    const stageInstruction: string =
+      (stage === "post" ? settingsRes.data?.instructions_post : settingsRes.data?.instructions_pre) || "";
     const allArticles = articlesRes.data || [];
-    const filteredArticles = filterRelevantArticles(allArticles, userMessage);
+    // 先依階段過濾（只留該階段 + both），再做 keyword filter — 與 lib/hotel-knowledge.js 一致
+    const stageArticles = allArticles.filter((a: any) => (a.stage || "both") === "both" || a.stage === stage);
+    const filteredArticles = filterRelevantArticles(stageArticles, userMessage);
     const tourTypes = tourTypesRes.data || [];
 
     // === 組裝各 section ===
@@ -109,6 +116,12 @@ export async function POST(req: NextRequest) {
       content: GROUNDING_RULE.trim(),
     });
 
+    sections.push({
+      title: `2.5 階段指引（目前預覽：${stage === "post" ? "報名後" : "報名前"}）`,
+      source: `kb_settings.instructions_${stage}`,
+      content: stageInstruction.trim() || "（此階段未填指引，不會附加任何內容）",
+    });
+
     const faqSection = filteredArticles
       .map((a) => {
         let block = `Q: ${a.question}\nA: ${a.answer}`;
@@ -121,8 +134,8 @@ export async function POST(req: NextRequest) {
       .join("\n\n");
 
     sections.push({
-      title: `3. 核心問答集（${userMessage ? `已用 keyword "${userMessage}" 篩選` : "未篩選"}）`,
-      source: `kb_articles 共 ${allArticles.length} 條，篩選後 ${filteredArticles.length} 條`,
+      title: `3. 核心問答集（依「${stage === "post" ? "報名後" : "報名前"}」階段${userMessage ? ` + keyword "${userMessage}"` : ""}篩選）`,
+      source: `kb_articles 共 ${allArticles.length} 條，${stage} 階段可見 ${stageArticles.length} 條，最終 ${filteredArticles.length} 條`,
       content: filteredArticles.length > 0 ? `## 核心問答集\n\n${faqSection}` : "（篩選後 0 條）",
     });
 
