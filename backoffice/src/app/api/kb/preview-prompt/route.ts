@@ -177,11 +177,8 @@ export async function POST(req: NextRequest) {
       const tt = (g as any).tour_types;
       const tourName = tt?.name || "";
       const tourCode = tt?.code || "";
-      const cap = max == null
-        ? "無上限"
-        : cur >= max
-          ? `已滿（${cur}/${max}）`
-          : `剩 ${max - cur}/${max} 位`;
+      // 只標可報名/已額滿，不顯示實際剩餘人數（與 lib/ai-service.js 一致）
+      const cap = (max != null && cur >= max) ? "（已額滿）" : "（可報名）";
       upcomingFormatted.push(`・${g.start_date} ~ ${g.end_date} ${tourName}（${tourCode}）${cap}`);
     }
 
@@ -189,7 +186,7 @@ export async function POST(req: NextRequest) {
       title: `5.5 近期已開團清單（今天起 7 個月內，共 ${upcomingGroupsRaw.length} 團）`,
       source: "groups",
       content: upcomingGroupsRaw.length > 0
-        ? `## 📅 近期已開團清單（今天起 7 個月內，可直接引用）\n${upcomingFormatted.join("\n")}\n\n注意：\n・這份清單是「已排定的併團」。客人若問通用問題可直接從這引用日期+剩餘名額\n・客人若問特定日期能否加入，仍要呼叫 check_tour_availability 拿即時資料\n・並團必須從 start_date 第一天加入，不能中途插入\n・已滿團不要推薦`
+        ? `## 📅 近期已開團清單（今天起 7 個月內，可直接引用）\n${upcomingFormatted.join("\n")}\n\n注意：\n・這份清單是「已排定的併團」。客人若問通用問題可直接從這引用日期\n・回覆客人時只說「還可以報名」或「已額滿」，絕對不要講出剩餘幾位\n・客人若問特定日期能否加入，仍要呼叫 check_tour_availability 拿即時資料\n・並團必須從 start_date 第一天加入，不能中途插入\n・已額滿的團不要推薦`
         : `## 📅 近期已開團清單\n（未來 7 個月內目前沒有已排定的併團）`,
     });
 
@@ -217,11 +214,12 @@ export async function POST(req: NextRequest) {
 【查詢開團/名額 check_tour_availability】
 ・客人問「X 月 X 日能不能報？」「有沒有 XX 團？」「我想開私人團，那天可以嗎？」時呼叫
 ・回傳：
-  - joinable_groups：start_date 剛好 === 客人想要的日期（可加入）
+  - joinable_groups：start_date 剛好 === 客人想要的日期（可加入），附 has_space / can_fit_request 布林值
   - ongoing_groups：start_date < 客人想要的日期（已開始，不能中途加入，僅供參考）
   - free_guide_count、can_open_private
+・名額一律不報數字：只說「還可以報名」或「已額滿」，絕對不要講剩餘幾位
 ・依序判斷：
-  1. 有 joinable_groups 且有名額 → 推薦加入
+  1. 有 joinable_groups 且 has_space=true → 推薦加入（不講剩餘人數）
   2. 沒 joinable 但有 ongoing → 告知「那天有團但已開始無法加入，建議看之後開團」
   3. 沒 joinable 沒 ongoing 但 can_open_private → 告知可開私人/一日遊
   4. 都沒 → 委婉建議換日期
