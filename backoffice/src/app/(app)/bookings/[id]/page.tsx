@@ -28,6 +28,7 @@ import { toast } from "sonner";
 import { useRole } from "@/components/role-provider";
 import { can } from "@/lib/permissions";
 import { BookingHeader } from "@/components/booking/booking-header";
+import { LineBindButton } from "@/components/booking/line-bind-button";
 import { OrdersTab } from "@/components/booking/orders-tab";
 import { QuotationTab } from "@/components/booking/quotation-tab";
 import { FolioTab } from "@/components/booking/folio-tab";
@@ -588,6 +589,13 @@ export default function BookingDetailPage() {
         </div>
         {!isNew && booking && (
           <div className="flex flex-wrap items-center gap-2">
+            <LineBindButton
+              bookingId={booking.id}
+              lineUserId={booking.line_user_id}
+              representativeName={booking.representative_name}
+              representativeContact={booking.representative_contact}
+              onBound={(lineUserId) => setBooking({ ...booking, line_user_id: lineUserId })}
+            />
             {booking.line_user_id && (booking.status === "draft" || booking.status === "open") && (
               <Button
                 size="sm"

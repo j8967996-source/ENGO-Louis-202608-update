@@ -35,7 +35,11 @@ import { toast } from "sonner";
 interface KBSettings {
   id: string;
   system_prompt: string;
+  instructions_pre: string;
+  instructions_post: string;
 }
+
+type Stage = "pre" | "post" | "both";
 
 interface KBArticle {
   id: string;
@@ -46,6 +50,7 @@ interface KBArticle {
   images: string[];
   sort_order: number;
   active: boolean;
+  stage: Stage;
 }
 
 interface KBCandidate {
@@ -79,6 +84,19 @@ const CATEGORIES = [
   { value: "general", label: "一般" },
 ];
 
+// 報名前 / 報名後 階段。AI 依客人有沒有成立的訂單，帶對應 stage（+ both）的 FAQ
+const STAGES: { value: Stage; label: string; hint: string }[] = [
+  { value: "both", label: "兩階段都看", hint: "報名前後都會帶（預設）" },
+  { value: "pre", label: "只報名前", hint: "只給還沒成立訂單的客人" },
+  { value: "post", label: "只報名後", hint: "只給已付訂金/已完成的客人" },
+];
+
+const STAGE_BADGE: Record<Stage, { label: string; className: string }> = {
+  both: { label: "兩階段", className: "border-[#e5e7eb] bg-[#f9fafb] text-[#6b7280]" },
+  pre: { label: "報名前", className: "border-blue-200 bg-blue-50 text-blue-700" },
+  post: { label: "報名後", className: "border-green-200 bg-green-50 text-green-700" },
+};
+
 export default function KnowledgeBasePage() {
   const supabase = createClient();
 
@@ -86,6 +104,11 @@ export default function KnowledgeBasePage() {
   const [settings, setSettings] = useState<KBSettings | null>(null);
   const [promptDraft, setPromptDraft] = useState("");
   const [savingPrompt, setSavingPrompt] = useState(false);
+
+  // --- 階段指引（報名前 / 報名後）---
+  const [instrPreDraft, setInstrPreDraft] = useState("");
+  const [instrPostDraft, setInstrPostDraft] = useState("");
+  const [savingInstr, setSavingInstr] = useState(false);
 
   // --- Bot Keywords ---
   const [aiConfigId, setAiConfigId] = useState<string | null>(null);
@@ -180,6 +203,7 @@ export default function KnowledgeBasePage() {
   // --- Prompt Preview ---
   const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
   const [previewTestMessage, setPreviewTestMessage] = useState("");
+  const [previewStage, setPreviewStage] = useState<"pre" | "post">("pre");
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewSections, setPreviewSections] = useState<{ title: string; source: string; content: string }[]>([]);
   const [previewStats, setPreviewStats] = useState<{ totalChars: number; filteredArticles: number; totalArticles: number } | null>(null);
@@ -190,7 +214,7 @@ export default function KnowledgeBasePage() {
       const res = await fetch("/api/kb/preview-prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userMessage: previewTestMessage }),
+        body: JSON.stringify({ userMessage: previewTestMessage, stage: previewStage }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || "Preview 失敗");
@@ -251,8 +275,11 @@ export default function KnowledgeBasePage() {
         .order("start_date", { ascending: true }),
     ]);
     if (settingsRes.data) {
-      setSettings(settingsRes.data as KBSettings);
-      setPromptDraft((settingsRes.data as KBSettings).system_prompt);
+      const s = settingsRes.data as KBSettings;
+      setSettings(s);
+      setPromptDraft(s.system_prompt);
+      setInstrPreDraft(s.instructions_pre || "");
+      setInstrPostDraft(s.instructions_post || "");
     }
     if (aiConfigRes.data) {
       setAiConfigId(aiConfigRes.data.id);
@@ -297,6 +324,29 @@ export default function KnowledgeBasePage() {
 
   const promptChanged = settings ? promptDraft !== settings.system_prompt : false;
   const keywordsChanged = humanKwDraft !== humanKwOriginal || aiResumeKwDraft !== aiResumeKwOriginal || skipKwDraft !== skipKwOriginal;
+  const instrChanged = settings
+    ? instrPreDraft !== (settings.instructions_pre || "") || instrPostDraft !== (settings.instructions_post || "")
+    : false;
+
+  async function handleSaveInstructions() {
+    if (!settings) return;
+    setSavingInstr(true);
+    const { error } = await supabase
+      .from("kb_settings")
+      .update({
+        instructions_pre: instrPreDraft,
+        instructions_post: instrPostDraft,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", settings.id);
+    if (error) {
+      toast.error(error.message);
+    } else {
+      toast.success("階段指引已儲存");
+      setSettings({ ...settings, instructions_pre: instrPreDraft, instructions_post: instrPostDraft });
+    }
+    setSavingInstr(false);
+  }
 
   async function handleSaveKeywords() {
     if (!aiConfigId) return;
@@ -341,6 +391,7 @@ export default function KnowledgeBasePage() {
       images: [],
       sort_order: articles.length + 1,
       active: true,
+      stage: "both",
     });
     setKeywordsInput("");
     setDialogOpen(true);
@@ -357,6 +408,7 @@ export default function KnowledgeBasePage() {
       images: [],
       sort_order: articles.length + 1,
       active: true,
+      stage: "both",
     });
     setKeywordsInput("");
     setDialogOpen(true);
@@ -563,6 +615,57 @@ export default function KnowledgeBasePage() {
 `.trim()}</pre>
           </div>
         </details>
+      </div>
+
+      {/* ===== 階段指引 Section（報名前 / 報名後）===== */}
+      <div className="rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm shadow-black/[0.03]">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-[#111827]">報名前 / 報名後 階段指引</h2>
+            <p className="text-xs text-[#6b7280]">
+              系統會依客人「有沒有成立的訂單」自動判斷階段（已付訂金/已完成＝報名後，其餘＝報名前），
+              把對應的這段指引接在 System Prompt 後面，並只帶該階段 + 「兩階段」的 FAQ。
+            </p>
+          </div>
+          <Button
+            onClick={handleSaveInstructions}
+            disabled={savingInstr || !instrChanged}
+            size="sm"
+            className="gap-1.5"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {savingInstr ? "Saving..." : "Save"}
+          </Button>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="space-y-2">
+            <Label className="flex items-center gap-1.5">
+              <Badge variant="outline" className={STAGE_BADGE.pre.className}>報名前</Badge>
+              <span className="text-xs font-normal text-[#9ca3af]">售前諮詢、引導報名</span>
+            </Label>
+            <Textarea
+              value={instrPreDraft}
+              onChange={(e) => setInstrPreDraft(e.target.value)}
+              className="min-h-[180px] font-mono text-sm"
+              placeholder="留空則此階段不附加額外指引"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label className="flex items-center gap-1.5">
+              <Badge variant="outline" className={STAGE_BADGE.post.className}>報名後</Badge>
+              <span className="text-xs font-normal text-[#9ca3af]">行前服務、付款與行程細節</span>
+            </Label>
+            <Textarea
+              value={instrPostDraft}
+              onChange={(e) => setInstrPostDraft(e.target.value)}
+              className="min-h-[180px] font-mono text-sm"
+              placeholder="留空則此階段不附加額外指引"
+            />
+          </div>
+        </div>
+        {instrChanged && (
+          <p className="mt-2 text-xs text-amber-600">Unsaved changes</p>
+        )}
       </div>
 
       {/* ===== Bot Keywords Section ===== */}
@@ -835,6 +938,7 @@ export default function KnowledgeBasePage() {
             <TableRow>
               <TableHead className="w-[40px]">#</TableHead>
               <TableHead className="w-[90px]">Category</TableHead>
+              <TableHead className="w-[80px]">階段</TableHead>
               <TableHead>Question</TableHead>
               <TableHead>Keywords</TableHead>
               <TableHead className="w-[100px]">Status</TableHead>
@@ -844,13 +948,13 @@ export default function KnowledgeBasePage() {
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center text-muted-foreground">
+                <TableCell colSpan={7} className="text-center text-muted-foreground">
                   Loading...
                 </TableCell>
               </TableRow>
             ) : filtered.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center text-muted-foreground">
+                <TableCell colSpan={7} className="text-center text-muted-foreground">
                   No articles found
                 </TableCell>
               </TableRow>
@@ -861,6 +965,11 @@ export default function KnowledgeBasePage() {
                   <TableCell>
                     <Badge variant="outline" className="text-xs">
                       {CATEGORIES.find((c) => c.value === a.category)?.label || a.category}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline" className={`text-xs ${STAGE_BADGE[a.stage || "both"].className}`}>
+                      {STAGE_BADGE[a.stage || "both"].label}
                     </Badge>
                   </TableCell>
                   <TableCell className="max-w-[300px]">
@@ -947,6 +1056,28 @@ export default function KnowledgeBasePage() {
                     onChange={(e) => handleChange("sort_order", parseInt(e.target.value) || 0)}
                   />
                 </div>
+              </div>
+              <div className="space-y-2">
+                <Label>適用階段</Label>
+                <Select
+                  value={editing.stage || "both"}
+                  onValueChange={(v) => handleChange("stage", v as Stage)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STAGES.map((s) => (
+                      <SelectItem key={s.value} value={s.value}>
+                        {s.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-[#9ca3af]">
+                  {STAGES.find((s) => s.value === (editing.stage || "both"))?.hint}
+                  ：報名後＝已付訂金或已完成訂單的客人，其餘都算報名前。
+                </p>
               </div>
               <div className="space-y-2">
                 <Label>Question</Label>
@@ -1104,6 +1235,15 @@ export default function KnowledgeBasePage() {
           </DialogHeader>
 
           <div className="flex items-center gap-2 border-b pb-3">
+            <Select value={previewStage} onValueChange={(v) => v && setPreviewStage(v as "pre" | "post")}>
+              <SelectTrigger className="h-9 w-[110px] text-sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="pre">報名前</SelectItem>
+                <SelectItem value="post">報名後</SelectItem>
+              </SelectContent>
+            </Select>
             <Input
               placeholder="（可選）輸入測試訊息，例如「機票多少錢」"
               value={previewTestMessage}
