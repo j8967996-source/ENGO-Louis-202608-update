@@ -594,6 +594,7 @@ export default function BookingDetailPage() {
               lineUserId={booking.line_user_id}
               representativeName={booking.representative_name}
               representativeContact={booking.representative_contact}
+              canEdit={can(role, "booking.bind")}
               onBound={(lineUserId) => setBooking({ ...booking, line_user_id: lineUserId })}
             />
             {booking.line_user_id && (booking.status === "draft" || booking.status === "open") && (

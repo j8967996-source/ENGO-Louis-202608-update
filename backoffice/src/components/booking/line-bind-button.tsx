@@ -24,6 +24,8 @@ interface Props {
   representativeContact: string | null;
   // 綁定/解除後通知父層更新 booking.line_user_id
   onBound: (lineUserId: string | null) => void;
+  // 是否有編輯權限 (booking.bind)。false → 唯讀，看得到狀態但不能改
+  canEdit: boolean;
 }
 
 interface LineUser {
@@ -50,7 +52,7 @@ function matchScore(u: LineUser, repName: string, contact: string): number {
   return best;
 }
 
-export function LineBindButton({ bookingId, lineUserId, representativeName, representativeContact, onBound }: Props) {
+export function LineBindButton({ bookingId, lineUserId, representativeName, representativeContact, onBound, canEdit }: Props) {
   const supabase = createClient();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -94,6 +96,7 @@ export function LineBindButton({ bookingId, lineUserId, representativeName, repr
   }
 
   function handleOpen() {
+    if (!canEdit) return;
     setSearch("");
     setOpen(true);
     loadUsers();
@@ -116,6 +119,7 @@ export function LineBindButton({ bookingId, lineUserId, representativeName, repr
   }, [users, search, representativeName, representativeContact]);
 
   async function bind(targetId: string | null) {
+    if (!canEdit) return;
     setSavingId(targetId || "__unbind__");
     const { error } = await supabase
       .from("bookings")
@@ -131,29 +135,44 @@ export function LineBindButton({ bookingId, lineUserId, representativeName, repr
     setOpen(false);
   }
 
+  const bound = !!lineUserId;
+  const triggerClass = bound
+    ? "border-green-200 bg-green-50 text-green-700"
+    : "border-amber-200 bg-amber-50 text-amber-700";
+  const triggerInner = bound ? (
+    <>
+      <Link2 className="h-3.5 w-3.5" />
+      LINE：{boundName || `${lineUserId!.slice(0, 8)}…`}
+    </>
+  ) : (
+    <>
+      <Link2Off className="h-3.5 w-3.5" />
+      綁定 LINE
+    </>
+  );
+
+  // 沒有 booking.bind 權限 (viewer / tour_guide / accountant) → 唯讀：看得到狀態但不能開視窗改
+  if (!canEdit) {
+    return (
+      <span
+        title={bound ? "已綁定 LINE 客人" : "尚未綁定 LINE 客人（你沒有編輯權限）"}
+        className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium ${triggerClass}`}
+      >
+        {triggerInner}
+      </span>
+    );
+  }
+
   return (
     <>
-      {lineUserId ? (
-        <button
-          type="button"
-          onClick={handleOpen}
-          title="已綁定 LINE 客人，點擊可更換或解除"
-          className="flex items-center gap-1.5 rounded-md border border-green-200 bg-green-50 px-2.5 py-1.5 text-xs font-medium text-green-700 hover:bg-green-100 transition-colors"
-        >
-          <Link2 className="h-3.5 w-3.5" />
-          LINE：{boundName || `${lineUserId.slice(0, 8)}…`}
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={handleOpen}
-          title="此訂單尚未綁定 LINE 客人，AI 會把他當成「報名前」"
-          className="flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-100 transition-colors"
-        >
-          <Link2Off className="h-3.5 w-3.5" />
-          綁定 LINE
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={handleOpen}
+        title={bound ? "已綁定 LINE 客人，點擊可更換或解除" : "此訂單尚未綁定 LINE 客人，AI 會把他當成「報名前」"}
+        className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${triggerClass} ${bound ? "hover:bg-green-100" : "hover:bg-amber-100"}`}
+      >
+        {triggerInner}
+      </button>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="flex max-h-[85vh] max-w-lg flex-col">

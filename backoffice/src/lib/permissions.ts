@@ -53,6 +53,7 @@ export function isRole(value: unknown): value is Role {
 export type Action =
   | "booking.create"
   | "booking.delete"
+  | "booking.bind"       // 綁定/解除訂單對應的 LINE 客人 (影響 AI 報名前/後判斷)
   | "group.create"
   | "group.delete"
   | "folio.add"          // + Remittance / Refund / Revenue / Discount / Quick Payment
@@ -65,6 +66,7 @@ export type Action =
 const ACTION_RULES: Record<Action, Role[]> = {
   "booking.create":       ["admin", "customer_service"],
   "booking.delete":       ["admin"],
+  "booking.bind":         ["admin", "customer_service"],
   "group.create":         ["admin", "customer_service"],
   "group.delete":         ["admin"],
   "folio.add":            ["admin", "tour_guide", "customer_service", "accountant"],
