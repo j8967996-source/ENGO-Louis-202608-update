@@ -81,7 +81,6 @@ export default function BookingDetailPage() {
   const [loading, setLoading] = useState(!isNew);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [sendingQuote, setSendingQuote] = useState(false);
   // Invoice / Confirmation 選人 Dialog (共用)
   const [docDialogOpen, setDocDialogOpen] = useState(false);
   const [docType, setDocType] = useState<"invoice" | "confirmation">("invoice");
@@ -418,29 +417,6 @@ export default function BookingDetailPage() {
     setDocDialogOpen(false);
   }
 
-  async function sendQuote() {
-    if (!booking || sendingQuote) return;
-    setSendingQuote(true);
-    try {
-      const res = await fetch("/api/quote/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ booking_id: booking.id }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        toast.success("報價已送出給客人！");
-        setBooking({ ...booking, status: "quoted" });
-      } else {
-        toast.error(data.error || "送出失敗");
-      }
-    } catch {
-      toast.error("送出失敗");
-    } finally {
-      setSendingQuote(false);
-    }
-  }
-
   async function handleDelete() {
     if (!can(role, "booking.delete")) return;
     setDeleting(true);
@@ -594,18 +570,9 @@ export default function BookingDetailPage() {
               lineUserId={booking.line_user_id}
               representativeName={booking.representative_name}
               representativeContact={booking.representative_contact}
+              canEdit={can(role, "booking.bind")}
               onBound={(lineUserId) => setBooking({ ...booking, line_user_id: lineUserId })}
             />
-            {booking.line_user_id && (booking.status === "draft" || booking.status === "open") && (
-              <Button
-                size="sm"
-                disabled={sendingQuote}
-                onClick={sendQuote}
-                className="bg-purple-600 hover:bg-purple-700 text-white text-xs"
-              >
-                {sendingQuote ? "送出中..." : "確認報價"}
-              </Button>
-            )}
             <button
               type="button"
               onClick={() => openDocDialog("invoice")}
