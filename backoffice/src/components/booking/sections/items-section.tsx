@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import { ItineraryFile } from "@/components/booking/itinerary-file";
 import type { BookingData } from "@/app/(app)/bookings/[id]/page";
 
 interface OrderItem {
@@ -481,6 +482,7 @@ export function ItemsSection({ booking }: { booking: BookingData }) {
               {syncing ? "Syncing..." : "Sync to pax"}
             </button>
           )}
+          <ItineraryFile booking={booking} />
           <button onClick={openAdd} className="flex items-center gap-1 rounded-md bg-[#74a2b4] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#628d9e]">
             <Plus className="h-3.5 w-3.5" /> Add Item
           </button>

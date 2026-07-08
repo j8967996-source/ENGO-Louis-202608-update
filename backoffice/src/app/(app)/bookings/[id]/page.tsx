@@ -50,6 +50,7 @@ export interface BookingData {
   is_custom: boolean;
   custom_type: string | null;
   line_user_id: string | null;
+  itinerary_image_url: string | null;   // 行程表 PNG 的公開 URL (單一, 可換)
   tour_types: { id: string; code: string; name: string } | null;
   groups: { id: string; group_number: string; start_date: string; end_date: string } | null;
   booking_guides: {
