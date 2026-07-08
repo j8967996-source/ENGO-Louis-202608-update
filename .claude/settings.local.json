@@ -3,7 +3,19 @@
     "allow": [
       "Read(//c/Users/eva3521/OneDrive - H Hospitality Group Corporation/20-Softwares/HHG-ERPEXT/backend/**)",
       "Bash(npx next:*)",
-      "Bash(xargs grep:*)"
+      "Bash(xargs grep:*)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "PowerShell(try { $r = Invoke-RestMethod -Method POST -Uri \"https://backoffice-rose-nine.vercel.app/api/cloudbeds/subscribe\" -ContentType \"application/json\" -TimeoutSec 60; $r | ConvertTo-Json -Depth 8 } catch { Write-Output \"STATUS: $\\($_.Exception.Response.StatusCode.value__\\)\"; Write-Output \"MSG: $\\($_.Exception.Message\\)\"; if \\($_.ErrorDetails\\) { Write-Output \"BODY: $\\($_.ErrorDetails.Message\\)\" } })",
+      "PowerShell($ErrorActionPreference = \"Stop\"; try { $resp = Invoke-WebRequest -Method POST -Uri \"https://backoffice-rose-nine.vercel.app/api/cloudbeds/subscribe\" -ContentType \"application/json\" -TimeoutSec 60 -UseBasicParsing; Write-Output \"STATUS: $\\($resp.StatusCode\\)\"; Write-Output \"BODY: $\\($resp.Content\\)\" } catch [System.Net.WebException] { $stream = $_.Exception.Response.GetResponseStream\\(\\); $reader = New-Object System.IO.StreamReader\\($stream\\); $body = $reader.ReadToEnd\\(\\); Write-Output \"STATUS: $\\([int]$_.Exception.Response.StatusCode\\)\"; Write-Output \"BODY: $body\" })",
+      "Bash(git push *)",
+      "Bash(git fetch *)",
+      "Bash(git stash *)",
+      "Bash(git pull *)",
+      "PowerShell($resp = Invoke-WebRequest -Method POST -Uri \"https://backoffice-rose-nine.vercel.app/api/cloudbeds/subscribe\" -ContentType \"application/json\" -TimeoutSec 90 -UseBasicParsing -SkipHttpErrorCheck; Write-Output \"STATUS: $\\($resp.StatusCode\\)\"; $body = $resp.Content | ConvertFrom-Json; Write-Output \"ok: $\\($body.ok\\)\"; Write-Output \"webhookUrl: $\\($body.webhookUrl\\)\"; $ok = \\($body.subscriptions | Where-Object { $_.success }\\).Count; $fail = \\($body.subscriptions | Where-Object { -not $_.success }\\).Count; Write-Output \"Success: $ok / Failed: $fail\"; if \\($fail -gt 0\\) { Write-Output \"---FAILURES---\"; $body.subscriptions | Where-Object { -not $_.success } | ForEach-Object { Write-Output \"  $\\($_.propertyID\\) $\\($_.event\\): $\\($_.message\\)\" } })",
+      "Bash(git commit --allow-empty -m ' *)",
+      "Bash(grep -i 'sql$')",
+      "Bash(gh api *)"
     ]
   }
 }
