@@ -250,12 +250,16 @@ export async function getRate(args: {
 
 /**
  * 從 /getRatePlans 回傳挑出 (roomTypeId, ratePlanName) 那筆, 算平均每晚 rate.
- * ratePlanName 比對 ratePlanNamePublic, 不分大小寫.
+ *
+ * ratePlanName 用「前綴」比對 ratePlanNamePublic (不分大小寫), 不是完全相符. 原因:
+ * 我們的合約價 plan 會隨季節換名 — 旺季叫「El Nido Go Contracted Rate」,
+ * 淡季目前只有「El Nido Go Promo」. 存 "El Nido Go" 當前綴, 兩季都對得上.
+ * 同時抓到多個時, 優先「Contracted Rate」(真正合約價), 沒有才退而用其餘 (Promo).
  *
  * Schema (實測得到):
  *   data: Array<{
  *     ratePlanID?: number              // 沒有 = 預設 plan
- *     ratePlanNamePublic?: string      // e.g. "El Nido Go"
+ *     ratePlanNamePublic?: string      // e.g. "El Nido Go Contracted Rate"
  *     roomTypeID: number,
  *     roomRate: number,                // 整間房 / 每晚
  *     roomRateDetailed: [{ date, rate }, ...]   // detailedRates=true 才有
@@ -268,13 +272,22 @@ function parseRate(
 ): { rate: number; ccy: string } {
   const arr = Array.isArray(raw.data) ? raw.data : [];
   const target = ratePlanName?.trim().toLowerCase();
-  const matches = arr.filter((d) => {
+  let matches = arr.filter((d) => {
     if (String(d.roomTypeID) !== String(roomTypeId)) return false;
     if (target) {
-      return String(d.ratePlanNamePublic ?? "").trim().toLowerCase() === target;
+      // 前綴比對: "El Nido Go" 命中 "El Nido Go Promo" 和 "El Nido Go Contracted Rate"
+      return String(d.ratePlanNamePublic ?? "").trim().toLowerCase().startsWith(target);
     }
     return d.ratePlanID == null; // 不指定 ratePlan = 預設 plan (沒 ratePlanID 那筆)
   });
+
+  // 同時命中多個 plan 時, 優先真正合約價 (名稱含 "contracted"); 沒有才用其餘 (Promo).
+  if (target) {
+    const contracted = matches.filter((d) =>
+      String(d.ratePlanNamePublic ?? "").toLowerCase().includes("contracted"),
+    );
+    if (contracted.length > 0) matches = contracted;
+  }
 
   if (matches.length === 0) {
     throw new Error(
