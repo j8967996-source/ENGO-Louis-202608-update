@@ -7,7 +7,7 @@ import { formatDateTime } from "@/lib/utils";
 import {
   CalendarDays, BookOpen, Users, Map, ScanLine,
   Compass, UserCheck, Package, Tag, CreditCard, UserCog, Layers,
-  MessageSquare, Bot, Database, Waves, ChevronLeft, ChevronDown, Receipt, Calculator, Hotel, LayoutDashboard, ClipboardList,
+  MessageSquare, Bot, Database, Waves, ChevronLeft, ChevronDown, Receipt, Calculator, Hotel, LayoutDashboard, ClipboardList, BarChart3,
 } from "lucide-react";
 import { useSidebar } from "./sidebar-context";
 import { canAccessPath, type Role } from "@/lib/permissions";
@@ -20,6 +20,7 @@ const transactionItems = [
   { title: "Registrations",   href: "/registrations",   icon: ClipboardList },
   { title: "Bills",           href: "/bills",           icon: Receipt },
   { title: "Reconciliation",  href: "/reconciliation",  icon: ScanLine },
+  { title: "Report Builder",  href: "/reports",         icon: BarChart3 },
 ];
 
 const masterItems = [
