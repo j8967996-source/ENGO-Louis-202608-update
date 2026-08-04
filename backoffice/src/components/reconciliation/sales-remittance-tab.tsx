@@ -119,12 +119,19 @@ export function SalesRemittanceTab() {
     });
   }
 
+  const isVoided = (l: RemittanceLine) => l.status === "void" || l.status === "reversed";
+
+  // 每列金額與總額共用同一套口徑, 這樣列出來的數字加起來才等於下方總額:
+  //   「只看 Refund」→ 取絕對值 (整欄都是退款, 總額顯示正數比較好看)
+  //   其餘檢視       → 帶號金額 (退款是負數, 自動扣抵, 跟 Folio 一致)
+  const signedAmount = (l: RemittanceLine) =>
+    txType === "refund" ? Math.abs(Number(l.amount)) : Number(l.amount);
+
   const filtered = applyFilters(lines);
-  // 總金額: 排除作廢/沖銷的行; 退款在 DB 存負數, 帶號加總才會「扣掉」退款 (跟 Folio 一致).
-  // 只有在「只看 Refund」時取絕對值, 讓退款總額顯示成正數方便看.
-  const total = filtered
-    .filter((l) => l.status !== "void" && l.status !== "reversed")
-    .reduce((sum, l) => sum + (txType === "refund" ? Math.abs(Number(l.amount)) : Number(l.amount)), 0);
+  // 總金額: 排除作廢/沖銷的行 (它們仍列在表上, 但不計入).
+  const total = filtered.filter((l) => !isVoided(l)).reduce((sum, l) => sum + signedAmount(l), 0);
+  // 列出但不計入總額的筆數. Status 選 all 以外的值時, 作廢行已被 applyFilters 濾掉, 所以會是 0.
+  const voidedCount = filtered.filter(isVoided).length;
 
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -420,8 +427,10 @@ export function SalesRemittanceTab() {
               <TableRow><TableCell colSpan={10} className="text-center text-muted-foreground py-6">No records</TableCell></TableRow>
             ) : filtered.map((line) => {
               const isUnmatched = unmatchedIds.has(line.id);
+              const voided = isVoided(line);
+              const amount = signedAmount(line);
               return (
-                <TableRow key={line.id} className={isUnmatched ? "bg-red-50" : ""}>
+                <TableRow key={line.id} className={isUnmatched ? "bg-red-50" : voided ? "opacity-60" : ""}>
                   <TableCell>
                     {isUnmatched && (
                       <span className="inline-block h-2 w-2 rounded-full bg-red-500" title="Unmatched — manual review required" />
@@ -434,8 +443,14 @@ export function SalesRemittanceTab() {
                   </TableCell>
                   <TableCell className="text-sm">{line.payment_date || line.created_at.slice(0, 10)}</TableCell>
                   <TableCell className="text-sm">{typeLabel(line)}</TableCell>
-                  <TableCell className="text-right text-sm font-medium">
-                    {Math.abs(Number(line.amount)).toLocaleString()}
+                  {/* 帶號顯示: 退款是負數(標紅), 作廢行加刪除線表示不計入總額 */}
+                  <TableCell
+                    className={`text-right text-sm font-medium ${
+                      voided ? "text-[#9ca3af] line-through" : amount < 0 ? "text-red-600" : ""
+                    }`}
+                    title={voided ? "作廢/沖銷，不計入總額" : undefined}
+                  >
+                    {amount.toLocaleString()}
                   </TableCell>
                   <TableCell className="text-sm font-mono">{line.reference_number || "-"}</TableCell>
                   <TableCell>
@@ -472,9 +487,24 @@ export function SalesRemittanceTab() {
           </TableBody>
           <tfoot>
             <tr className="border-t border-[#e5e7eb] bg-[#f9fafb]">
-              <td colSpan={4} className="p-2 text-xs text-[#6b7280]">{filtered.length} records</td>
+              <td colSpan={4} className="p-2 text-xs text-[#6b7280]">
+                {filtered.length} records
+                {voidedCount > 0 && (
+                  <span className="ml-1 text-[#9ca3af]">（其中 {voidedCount} 筆作廢/沖銷，未計入總額）</span>
+                )}
+              </td>
               <td className="p-2 text-right text-sm font-semibold">{total.toLocaleString()}</td>
               <td colSpan={5} />
+            </tr>
+            {/* 總額口徑備註: 讓會計一眼看懂列的數字為什麼這樣加 */}
+            <tr className="bg-[#f9fafb]">
+              <td colSpan={10} className="px-2 pb-2 text-[11px] text-[#9ca3af]">
+                總額口徑：
+                {txType === "refund"
+                  ? "「只看 Refund」檢視金額以絕對值顯示，總額為退款合計（正數）。"
+                  : "退款以負數扣抵（與 Folio 一致）。"}
+                作廢／沖銷的行仍會列出但不計入總額。
+              </td>
             </tr>
           </tfoot>
         </Table>
