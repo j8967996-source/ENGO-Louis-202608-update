@@ -120,7 +120,11 @@ export function SalesRemittanceTab() {
   }
 
   const filtered = applyFilters(lines);
-  const total = filtered.reduce((sum, l) => sum + Math.abs(Number(l.amount)), 0);
+  // 總金額: 排除作廢/沖銷的行; 退款在 DB 存負數, 帶號加總才會「扣掉」退款 (跟 Folio 一致).
+  // 只有在「只看 Refund」時取絕對值, 讓退款總額顯示成正數方便看.
+  const total = filtered
+    .filter((l) => l.status !== "void" && l.status !== "reversed")
+    .reduce((sum, l) => sum + (txType === "refund" ? Math.abs(Number(l.amount)) : Number(l.amount)), 0);
 
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
