@@ -15,7 +15,10 @@
     "express": "^4.21.0"
   },
   "overrides": {
-    "axios": "^1.15.2"
+    "axios": "^1.19.0",
+    "ws": "^8.21.2",
+    "qs": "^6.15.3",
+    "body-parser": "^1.20.6"
   },
   "engines": {
     "node": "20.x"
