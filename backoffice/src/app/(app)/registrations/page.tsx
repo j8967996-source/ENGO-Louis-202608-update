@@ -45,10 +45,12 @@ export default function RegistrationsPage() {
   const [rows, setRows] = useState<Reg[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [tourTypes, setTourTypes] = useState<TourType[]>([]);
-  // 建立訂單對話框
-  const [createFor, setCreateFor] = useState<Reg | null>(null);
-  const [cForm, setCForm] = useState({ tour_type_id: "", start_date: "", end_date: "" });
+  // 建立訂單對話框 (可單筆, 也可多筆合併同組)
+  const [createRegs, setCreateRegs] = useState<Reg[]>([]);
+  const [cForm, setCForm] = useState({ tour_type_id: "", start_date: "", end_date: "", rep_reg_id: "" });
   const [creating, setCreating] = useState(false);
+  // 多選 (把分開填的同組客人合併成一張訂單)
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   // 刪單對話框
   const [deleteFor, setDeleteFor] = useState<Reg | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -63,26 +65,31 @@ export default function RegistrationsPage() {
       .then(({ data }) => setTourTypes(naturalSortByCode((data as TourType[]) || [])));
   }, [supabase]);
 
-  function openCreate(r: Reg) {
-    const d = r.preferred_date || new Date().toISOString().slice(0, 10);
-    setCForm({ tour_type_id: "", start_date: d, end_date: d });
-    setCreateFor(r);
+  // regs: 單筆 = [r]; 合併 = 多筆同組報名
+  function openCreate(regs: Reg[]) {
+    if (regs.length === 0) return;
+    const d = regs.find((x) => x.preferred_date)?.preferred_date || new Date().toISOString().slice(0, 10);
+    setCForm({ tour_type_id: "", start_date: d, end_date: d, rep_reg_id: regs[0].id });
+    setCreateRegs(regs);
   }
 
   async function doCreate() {
-    if (!createFor) return;
+    if (createRegs.length === 0) return;
     if (!cForm.tour_type_id) { toast.error("請選團型"); return; }
     if (!cForm.start_date || !cForm.end_date) { toast.error("請填起訖日"); return; }
     if (cForm.end_date < cForm.start_date) { toast.error("迄日不能早於出發日"); return; }
     setCreating(true);
-    const r = createFor;
+    // 代表人: 合併時可選, 單筆就是自己
+    const rep = createRegs.find((x) => x.id === cForm.rep_reg_id) || createRegs[0];
+    // 合併所有選取報名的旅客
+    const allTravelers = createRegs.flatMap((x) => x.travelers);
     // 產 booking_number: BK-yyMMdd-seq
     const [yy, mm, dd] = cForm.start_date.split("-");
     const prefix = `BK-${yy.slice(2)}${mm}${dd}`;
     const { count } = await supabase.from("bookings").select("id", { count: "exact", head: true }).like("booking_number", `${prefix}%`);
     const booking_number = `${prefix}-${String((count || 0) + 1).padStart(3, "0")}`;
-    // 健康摘要 → special_notes
-    const healthLines = r.travelers
+    // 健康摘要 → special_notes (合併所有旅客)
+    const healthLines = allTravelers
       .filter((t) => (t.conditions?.length ?? 0) > 0 || t.pregnant || t.allergy?.trim() || t.other?.trim() || t.can_swim === "不會")
       .map((t) => {
         const flags = [
@@ -94,14 +101,19 @@ export default function RegistrationsPage() {
         ].filter(Boolean);
         return `${t.name_zh || t.name_en || "?"}: ${flags.join("、")}`;
       });
-    const notes = [r.tour_note, healthLines.length ? `【健康需注意】\n${healthLines.join("\n")}` : ""].filter(Boolean).join("\n\n") || null;
+    // 合併時把各筆報名的備註都收進來, 並標注是合併來源
+    const mergeNote = createRegs.length > 1
+      ? `【合併 ${createRegs.length} 筆報名】${createRegs.map((x) => x.rep_name).join("、")}`
+      : "";
+    const tourNotes = createRegs.map((x) => x.tour_note?.trim()).filter(Boolean);
+    const notes = [mergeNote, ...tourNotes, healthLines.length ? `【健康需注意】\n${healthLines.join("\n")}` : ""].filter(Boolean).join("\n\n") || null;
 
     const { data, error } = await supabase.from("bookings").insert({
       booking_number,
       start_date: cForm.start_date,
       end_date: cForm.end_date,
-      representative_name: r.rep_name,
-      representative_contact: r.rep_contact,
+      representative_name: rep.rep_name,
+      representative_contact: rep.rep_contact,
       tour_type_id: cForm.tour_type_id,
       status: "open",
       special_notes: notes,
@@ -109,15 +121,17 @@ export default function RegistrationsPage() {
     if (error) { toast.error(`建立失敗: ${error.message}`); setCreating(false); return; }
     const bookingId = (data as { id: string }).id;
     // 旅客 → guests (name_en NOT NULL)
-    const guests = r.travelers.filter((t) => t.name_en?.trim()).map((t) => ({
+    const guests = allTravelers.filter((t) => t.name_en?.trim()).map((t) => ({
       booking_id: bookingId, name_zh: t.name_zh || null, name_en: t.name_en, gender: t.gender || null, birthday: t.birthday || null,
     }));
     if (guests.length) await supabase.from("guests").insert(guests);
     // pax (容錯: 沒 migration 也不影響)
-    await supabase.from("bookings").update({ pax: r.travelers.length } as Record<string, unknown>).eq("id", bookingId);
-    // 標記報名已配對
-    await supabase.from("registrations").update({ status: "handled", matched_booking_id: bookingId, updated_at: new Date().toISOString() }).eq("id", r.id);
-    toast.success("已建立訂單,前往補齊資料");
+    await supabase.from("bookings").update({ pax: allTravelers.length } as Record<string, unknown>).eq("id", bookingId);
+    // 每一筆選取的報名都標記已配對到這張訂單
+    await supabase.from("registrations")
+      .update({ status: "handled", matched_booking_id: bookingId, updated_at: new Date().toISOString() })
+      .in("id", createRegs.map((x) => x.id));
+    toast.success(createRegs.length > 1 ? `已合併 ${createRegs.length} 筆報名建立訂單` : "已建立訂單,前往補齊資料");
     window.location.href = `/bookings/${bookingId}`;
   }
 
@@ -165,6 +179,21 @@ export default function RegistrationsPage() {
         </div>
       </div>
 
+      {selected.size > 0 && (
+        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 rounded-lg border border-[#74a2b4]/50 bg-[#eaf1f4] px-4 py-2.5 shadow-sm">
+          <span className="text-sm font-medium">已選取 {selected.size} 筆</span>
+          <span className="text-xs text-muted-foreground">
+            共 {rows.filter((r) => selected.has(r.id)).reduce((s, r) => s + r.travelers.length, 0)} 位旅客
+          </span>
+          <div className="ml-auto flex gap-2">
+            <Button size="sm" variant="outline" onClick={() => setSelected(new Set())}>清除選取</Button>
+            <Button size="sm" disabled={selected.size < 2} onClick={() => openCreate(rows.filter((r) => selected.has(r.id)))}>
+              <FilePlus className="mr-1.5 h-4 w-4" />合併建立訂單 ({selected.size})
+            </Button>
+          </div>
+        </div>
+      )}
+
       {rows.length === 0 && <div className="text-sm text-muted-foreground">還沒有報名資料。</div>}
 
       {rows.map((r) => {
@@ -175,6 +204,15 @@ export default function RegistrationsPage() {
           <Card key={r.id} className={r.status === "handled" ? "opacity-60" : ""}>
             <CardContent className="py-3">
               <div className="flex flex-wrap items-center gap-2">
+                {!r.matched_booking_id && (
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 cursor-pointer accent-[#74a2b4]"
+                    checked={selected.has(r.id)}
+                    onChange={() => setSelected((p) => { const n = new Set(p); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; })}
+                    title="選取以合併同組"
+                  />
+                )}
                 <span className="font-semibold">{r.rep_name}</span>
                 <span className="text-sm text-muted-foreground">{r.rep_contact}</span>
                 <span className="text-xs text-muted-foreground">· {r.travelers.length} pax</span>
@@ -197,7 +235,7 @@ export default function RegistrationsPage() {
                 </Button>
                 {r.matched_booking_id
                   ? <a href={`/bookings/${r.matched_booking_id}`} className={buttonVariants({ size: "sm", variant: "outline" })}>View Booking</a>
-                  : <Button size="sm" onClick={() => openCreate(r)}><FilePlus className="mr-1.5 h-4 w-4" />Create Booking</Button>}
+                  : <Button size="sm" onClick={() => openCreate([r])}><FilePlus className="mr-1.5 h-4 w-4" />Create Booking</Button>}
                 {r.status === "handled"
                   ? <Button size="sm" variant="outline" onClick={() => setStatus(r.id, "new")}>Mark as New</Button>
                   : <Button size="sm" variant="outline" onClick={() => setStatus(r.id, "handled")}>Mark Handled</Button>}
@@ -235,16 +273,34 @@ export default function RegistrationsPage() {
         );
       })}
 
-      {/* 建立訂單對話框 — 補團型/起訖日, 其餘從報名帶入 */}
-      <Dialog open={!!createFor} onOpenChange={(o) => !o && setCreateFor(null)}>
+      {/* 建立訂單對話框 — 補團型/起訖日, 其餘從報名帶入; 多筆時合併成一張 */}
+      <Dialog open={createRegs.length > 0} onOpenChange={(o) => !o && setCreateRegs([])}>
         <DialogContent className="max-w-md">
-          <DialogHeader><DialogTitle>建立訂單</DialogTitle></DialogHeader>
-          {createFor && (
+          <DialogHeader><DialogTitle>{createRegs.length > 1 ? `合併建立訂單(${createRegs.length} 筆)` : "建立訂單"}</DialogTitle></DialogHeader>
+          {createRegs.length > 0 && (
             <div className="space-y-3 py-1">
               <div className="rounded-md bg-muted/50 p-3 text-sm">
-                <div className="font-semibold">{createFor.rep_name} · {createFor.rep_contact}</div>
-                <div className="mt-0.5 text-xs text-muted-foreground">{createFor.travelers.length} 位旅客將一併帶入訂單</div>
+                {createRegs.length > 1 ? (
+                  <>
+                    <div className="font-semibold">合併 {createRegs.length} 筆報名 · 共 {createRegs.reduce((s, x) => s + x.travelers.length, 0)} 位旅客</div>
+                    <div className="mt-1 text-xs text-muted-foreground">{createRegs.map((x) => `${x.rep_name}(${x.travelers.length})`).join("、")}</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="font-semibold">{createRegs[0].rep_name} · {createRegs[0].rep_contact}</div>
+                    <div className="mt-0.5 text-xs text-muted-foreground">{createRegs[0].travelers.length} 位旅客將一併帶入訂單</div>
+                  </>
+                )}
               </div>
+              {createRegs.length > 1 && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs">訂單代表人 *</Label>
+                  <select className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none focus:border-[#74a2b4]"
+                    value={cForm.rep_reg_id} onChange={(e) => setCForm({ ...cForm, rep_reg_id: e.target.value })}>
+                    {createRegs.map((x) => <option key={x.id} value={x.id}>{x.rep_name} · {x.rep_contact}</option>)}
+                  </select>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label className="text-xs">團型 *</Label>
                 <select className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm outline-none focus:border-[#74a2b4]"
@@ -263,11 +319,11 @@ export default function RegistrationsPage() {
                   <Input type="date" value={cForm.end_date} onChange={(e) => setCForm({ ...cForm, end_date: e.target.value })} />
                 </div>
               </div>
-              <p className="text-xs text-muted-foreground">建立後會帶入代表人、旅客名單、健康摘要(放備註),並標記此報名為已配對。</p>
+              <p className="text-xs text-muted-foreground">建立後會帶入代表人、全部旅客名單、健康摘要(放備註),並把{createRegs.length > 1 ? `這 ${createRegs.length} 筆報名都` : "此報名"}標記為已配對。</p>
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateFor(null)}>取消</Button>
+            <Button variant="outline" onClick={() => setCreateRegs([])}>取消</Button>
             <Button onClick={doCreate} disabled={creating}>{creating ? "建立中…" : "建立訂單"}</Button>
           </DialogFooter>
         </DialogContent>
