@@ -38,6 +38,17 @@ function travelerRisk(t: Traveler): boolean {
   return (t.conditions?.length ?? 0) > 0 || !!t.pregnant;
 }
 
+// 依生日 (YYYY-MM-DD) 算目前足歲; 沒生日或格式不對回 null
+function ageFromBirthday(bd?: string | null): number | null {
+  if (!bd) return null;
+  const b = new Date(bd);
+  if (isNaN(b.getTime())) return null;
+  const today = new Date();
+  let a = today.getFullYear() - b.getFullYear();
+  if (today.getMonth() < b.getMonth() || (today.getMonth() === b.getMonth() && today.getDate() < b.getDate())) a--;
+  return a >= 0 && a < 130 ? a : null;
+}
+
 export default function RegistrationsPage() {
   const supabase = createClient();
   const role = useRole();
@@ -122,7 +133,8 @@ export default function RegistrationsPage() {
     const bookingId = (data as { id: string }).id;
     // 旅客 → guests (name_en NOT NULL)
     const guests = allTravelers.filter((t) => t.name_en?.trim()).map((t) => ({
-      booking_id: bookingId, name_zh: t.name_zh || null, name_en: t.name_en, gender: t.gender || null, birthday: t.birthday || null,
+      booking_id: bookingId, name_zh: t.name_zh || null, name_en: t.name_en, gender: t.gender || null,
+      birthday: t.birthday || null, age: ageFromBirthday(t.birthday),
     }));
     if (guests.length) await supabase.from("guests").insert(guests);
     // pax (容錯: 沒 migration 也不影響)
