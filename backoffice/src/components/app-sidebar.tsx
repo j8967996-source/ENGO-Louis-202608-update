@@ -35,7 +35,8 @@ const masterItems = [
 ];
 
 const salesToolsItems = [
-  { title: "Quote",            href: "/sales-tools/quote",    icon: Calculator },
+  { title: "Quote",            href: "/sales-tools/quote",            icon: Calculator },
+  { title: "待審報價",          href: "/sales-tools/pending-quotes",   icon: Receipt },
 ];
 
 const aiItems = [
