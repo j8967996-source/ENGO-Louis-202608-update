@@ -7,25 +7,27 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { RefreshCw, Check, X } from "lucide-react";
+import { RefreshCw, Check, X, AlertTriangle } from "lucide-react";
+import { money } from "@/lib/money";
 
 type PendingQuote = {
   id: string;
   line_user_id: string;
   activity_code: string;
   activity_label: string | null;
+  tour_date: string | null;
   guest_count: number;
   unit_price: number | null;
   total_price: number | null;
   currency: string;
   final_price: number | null;
   status: "pending" | "sent" | "rejected";
+  notify_failed: boolean | null;
   reviewed_by: string | null;
   reviewed_at: string | null;
   created_at: string;
 };
 
-const money = (n: number | null) => `NT$${Number(n || 0).toLocaleString("en-US")}`;
 const fmtTime = (s: string) =>
   new Date(s).toLocaleString("zh-TW", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 
@@ -57,18 +59,34 @@ export default function PendingQuotesPage() {
 
   async function act(q: PendingQuote, action: "approve" | "reject") {
     if (action === "reject" && !confirm(`確定駁回這筆報價？客人會收到「轉真人客服」訊息並轉為真人接手。`)) return;
+    // raw === undefined 代表沒動過這格 → 用 AI 原價；動過就必須是合法正數，
+    // 不能讓 NaN/空字串默默退回 AI 原價（客服會以為送出的是自己改的金額）
+    const raw = edited[q.id];
+    let finalPrice: number | undefined;
+    if (action === "approve" && raw !== undefined) {
+      const n = Number(raw);
+      if (raw.trim() === "" || !Number.isFinite(n) || n <= 0) {
+        toast.error("總價必須是大於 0 的數字");
+        return;
+      }
+      finalPrice = n;
+    }
+
     setBusy(q.id);
     try {
-      const raw = edited[q.id];
-      const finalPrice = raw != null && raw !== "" ? Number(raw) : undefined;
       const res = await fetch("/api/pending-quotes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: q.id, action, final_price: finalPrice, reviewer: role }),
+        body: JSON.stringify({ id: q.id, action, final_price: finalPrice }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "操作失敗");
       toast.success(action === "approve" ? "已送出報價給客人" : "已駁回並轉真人");
+      setEdited((s) => {
+        const next = { ...s };
+        delete next[q.id];
+        return next;
+      });
       await fetchData();
     } catch (e) {
       toast.error((e as Error).message);
@@ -111,10 +129,18 @@ export default function PendingQuotesPage() {
                 <div className="min-w-[180px] flex-1">
                   <div className="font-medium text-[#111827]">
                     {q.activity_label || q.activity_code}
+                    {q.tour_date && <span className="ml-2 text-sm text-[#6b7280]">{q.tour_date}</span>}
                     <span className="ml-2 text-sm text-[#6b7280]">{q.guest_count} 人</span>
+                    {/* 群組推播失敗 = 客人已被告知「確認中」但客服群沒收到卡片, 只能靠這頁補處理 */}
+                    {q.notify_failed && (
+                      <span className="ml-2 inline-flex items-center gap-1 rounded bg-red-50 px-1.5 py-0.5 text-xs font-normal text-red-700">
+                        <AlertTriangle className="h-3 w-3" />群組未收到
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-[#9ca3af]">
-                    每人 {money(q.unit_price)}｜客人 …{q.line_user_id.slice(-6)}｜{fmtTime(q.created_at)}
+                    {q.unit_price != null && `每人 ${money(q.unit_price, q.currency)}｜`}
+                    客人 …{q.line_user_id.slice(-6)}｜{fmtTime(q.created_at)}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 text-sm">
@@ -149,7 +175,8 @@ export default function PendingQuotesPage() {
             {recent.map((q) => (
               <div key={q.id} className="flex items-center justify-between px-4 py-2 text-sm">
                 <div className="text-[#374151]">
-                  {q.activity_label || q.activity_code} · {q.guest_count} 人 · {money(q.final_price ?? q.total_price)}
+                  {q.activity_label || q.activity_code} · {q.tour_date ?? "—"} · {q.guest_count} 人 ·{" "}
+                  {money(q.final_price ?? q.total_price, q.currency)}
                 </div>
                 <div className="flex items-center gap-3">
                   <Badge variant={q.status === "sent" ? "default" : "secondary"} className={q.status === "sent" ? "bg-[#1DB446]" : ""}>
