@@ -10,6 +10,8 @@ const {
   getRecentMessages,
   saveKbCandidate,
 } = require("../lib/supabase");
+const { getNotifyGroupId } = require("../lib/line-notify");
+const { money } = require("../lib/money");
 
 // 客人轉真人時，這些關鍵字屬於「流程觸發」而非知識缺口，不收集進 kb_candidates
 const FLOW_TRIGGER_KEYWORDS = ["我要預約", "我要報價"];
@@ -249,6 +251,25 @@ async function fetchLineMessageContent(messageId, channelAccessToken) {
 }
 
 /**
+ * 清掉 AI 偶爾冒出的 Markdown 語法（LINE 不支援，會顯示成一堆星號/井號）
+ * 防呆用：不管模型多不聽話，送出前一律清乾淨
+ * 注意：呼叫前 [IMG:url] 標記應已被抽走，這裡不會動到它
+ */
+function stripMarkdown(text) {
+  if (!text) return text;
+  return text
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, "$1 $2") // [文字](網址) → 文字 網址
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")                         // **粗體**
+    .replace(/__([^_\n]+)__/g, "$1")                             // __粗體__
+    .replace(/^#{1,6}[ \t]+/gm, "")                              // # 標題
+    .replace(/^[ \t]*[*+][ \t]+/gm, "・")                        // markdown 列表 * / + → ・（列表要在斜體之前處理）
+    .replace(/\*([^*\n]+)\*/g, "$1")                             // *斜體*（粗體已先處理掉，剩下的單顆星才是斜體）
+    .replace(/(^|[\s(])_([^_\n]+)_(?=[\s.,!?)]|$)/g, "$1$2")     // _斜體_（限定詞邊界，避免動到 snake_case）
+    .replace(/\n{3,}/g, "\n\n")                                  // 壓掉多餘空行
+    .trim();
+}
+
+/**
  * 把 AI 回覆字串解析成 LINE messages 陣列
  * 規則：
  *   - AI 可在文字中夾 [IMG:https://...] 標記
@@ -261,7 +282,7 @@ function buildLineMessages(reply) {
   const imageUrls = [];
   let m;
   while ((m = imgPattern.exec(reply)) !== null) imageUrls.push(m[1]);
-  const textPart = reply.replace(imgPattern, "").trim();
+  const textPart = stripMarkdown(reply.replace(imgPattern, "").trim());
 
   const messages = [];
   if (textPart) messages.push({ type: "text", text: textPart });
@@ -294,6 +315,11 @@ async function getDisplayName(client, userId) {
  * 處理群組指令（例如 /setnotify）
  */
 async function handleGroupEvent(event, client) {
+  // day tour 報價：客服在群組按「通過／駁回」按鈕（postback）
+  if (event.type === "postback") {
+    return handleQuoteReviewPostback(event, client);
+  }
+
   if (event.type !== "message" || event.message.type !== "text") return null;
 
   const msg = event.message.text.trim();
@@ -321,6 +347,90 @@ async function handleGroupEvent(event, client) {
   }
 
   return null;
+}
+
+/**
+ * 客服在群組按「通過／駁回」day tour 報價
+ *   通過 → 把金額報價送給客人；駁回 → 轉真人接手並請客人稍等
+ */
+async function handleQuoteReviewPostback(event, client) {
+  const data = event.postback?.data || "";
+  const m = data.match(/^quote_(approve|reject):(.+)$/);
+  if (!m) return null;
+  const action = m[1];
+  const quoteId = m[2];
+
+  // 只認客服通知群組按的按鈕：bot 若被拉進其他群，那個群不該有核准報價的權力
+  const notifyGroupId = await getNotifyGroupId();
+  const fromGroupId = event.source?.groupId || event.source?.roomId || null;
+  if (!notifyGroupId || fromGroupId !== notifyGroupId) {
+    console.warn(`[QuoteReview] 非通知群組的核准操作，已忽略（from=${fromGroupId}）`);
+    return null;
+  }
+
+  const { data: q } = await supabase.from("pending_quotes").select("*").eq("id", quoteId).single();
+  if (!q) return replyText(client, event, "⚠️ 找不到這筆報價（可能已被清除）");
+
+  const reviewer = event.source?.userId || "group";
+  const now = new Date().toISOString();
+
+  if (action === "approve") {
+    const custMsg = buildQuoteCustomerMessage(q);
+    // 先「搶單」再推播：status 從 pending 換成 sent 這步帶上 .eq("status","pending")，
+    // 兩個客服同時按（或後台同時處理）只會有一邊搶到，客人不會收到兩次報價
+    const { data: claimed } = await supabase
+      .from("pending_quotes")
+      .update({
+        status: "sent", final_price: q.total_price, customer_message: custMsg,
+        reviewed_by: reviewer, reviewed_at: now,
+      })
+      .eq("id", quoteId)
+      .eq("status", "pending")
+      .select("id");
+    if (!claimed || claimed.length === 0) return replyText(client, event, "ℹ️ 這筆報價已經被處理過了，不重複送出。");
+
+    try {
+      await client.pushMessage({ to: q.line_user_id, messages: [{ type: "text", text: custMsg }] });
+    } catch (e) {
+      // 推播失敗就把單放回 pending，否則會變成「系統說已送出、客人卻沒收到」
+      console.error("[QuoteReview] push to customer failed:", e.message);
+      await supabase.from("pending_quotes")
+        .update({ status: "pending", final_price: null, customer_message: null, reviewed_by: null, reviewed_at: null })
+        .eq("id", quoteId);
+      return replyText(client, event, "⚠️ 送給客人時失敗了，這筆已退回待審，請稍後再試一次。");
+    }
+    await saveMessage(q.line_user_id, "assistant", custMsg, 0);
+    return replyText(client, event, `✅ 已送出報價給客人\n${q.activity_label} ${q.guest_count}人｜${money(q.total_price, q.currency)}`);
+  }
+
+  // reject → 轉真人（同樣先搶單）
+  const { data: claimed } = await supabase
+    .from("pending_quotes")
+    .update({ status: "rejected", reviewed_by: reviewer, reviewed_at: now })
+    .eq("id", quoteId)
+    .eq("status", "pending")
+    .select("id");
+  if (!claimed || claimed.length === 0) return replyText(client, event, "ℹ️ 這筆報價已經被處理過了，不重複處理。");
+
+  await switchToHuman(q.line_user_id);
+  const notice = "不好意思～這部分我幫你轉給真人客服再確認一下，稍等他們會盡快回覆你 🙏";
+  await client.pushMessage({ to: q.line_user_id, messages: [{ type: "text", text: notice }] });
+  await saveMessage(q.line_user_id, "assistant", notice, 0);
+  return replyText(client, event, `已駁回並轉真人接手：${q.activity_label} ${q.guest_count}人`);
+}
+
+// 送給客人的報價話術
+// unit_price 為 null = 整團固定價（tier_unit 是 day/round），沒有「每人」可講
+function buildQuoteCustomerMessage(q) {
+  const priceLine = q.unit_price == null
+    ? `共 ${money(q.total_price, q.currency)}`
+    : `每人 ${money(q.unit_price, q.currency)}，共 ${money(q.total_price, q.currency)}`;
+  const dateLine = q.tour_date ? `・${q.tour_date}` : "";
+  return `幫你把費用算好囉！🌊\n\n「${q.activity_label}」${dateLine}・${q.guest_count} 人\n${priceLine}\n\n想預約或有其他問題都可以直接跟我說喔～`;
+}
+
+function replyText(client, event, text) {
+  return client.replyMessage({ replyToken: event.replyToken, messages: [{ type: "text", text }] });
 }
 
 /**
