@@ -395,10 +395,10 @@ export function RevenueRecognitionTab() {
               <TableHead>Start Date</TableHead>
               <TableHead>End Date</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>傳票號碼</TableHead>
               <TableHead className="text-right">Revenue</TableHead>
               <TableHead className="text-right">Sales Remittance</TableHead>
               <TableHead className="text-right">Balance</TableHead>
-              <TableHead>傳票號碼</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -434,6 +434,8 @@ export function RevenueRecognitionTab() {
                     {row.status}
                   </Badge>
                 </TableCell>
+                {/* 收入認列的 GL BatchNbr. 批次認列時同一批 booking 會是同一個號碼 */}
+                <TableCell className="text-sm font-mono">{row.revenue_erp_ref_nbr || "-"}</TableCell>
                 <TableCell className="text-right text-sm">{row.totalRevenue.toLocaleString()}</TableCell>
                 <TableCell className="text-right text-sm">{row.totalSR.toLocaleString()}</TableCell>
                 <TableCell className={`text-right text-sm font-semibold ${
@@ -441,20 +443,18 @@ export function RevenueRecognitionTab() {
                 }`}>
                   {row.balance.toLocaleString()}
                 </TableCell>
-                {/* 收入認列的 GL BatchNbr. 批次認列時同一批 booking 會是同一個號碼 */}
-                <TableCell className="text-sm font-mono">{row.revenue_erp_ref_nbr || "-"}</TableCell>
               </TableRow>
             ))}
           </TableBody>
           <tfoot>
             <tr className="border-t border-[#e5e7eb] bg-[#f9fafb]">
-              <td colSpan={6} className="p-2 text-xs text-[#6b7280]">{filtered.length} records</td>
+              {/* colSpan 涵蓋到「傳票號碼」為止, 後面三欄才是有小計的數字欄 */}
+              <td colSpan={7} className="p-2 text-xs text-[#6b7280]">{filtered.length} records</td>
               <td className="p-2 text-right text-sm font-semibold">{totalRevenue.toLocaleString()}</td>
               <td className="p-2 text-right text-sm font-semibold">{totalSR.toLocaleString()}</td>
               <td className={`p-2 text-right text-sm font-semibold ${totalBalance > 0 ? "text-amber-600" : totalBalance < 0 ? "text-red-600" : "text-green-600"}`}>
                 {totalBalance.toLocaleString()}
               </td>
-              <td />
             </tr>
           </tfoot>
         </Table>
