@@ -40,7 +40,12 @@ export async function pushGLEntry(entry: {
     LedgerID:    { value: "MGMT" },
     BranchID:    { value: "ENGO" },
     CurrencyID:  { value: "TWD" },
-    Date:        { value: entry.date },
+    // 一定要用 TransactionDate — JournalTransaction 這個 entity 沒有 Date 欄位.
+    // 送 Date 的話 Acumatica 會「靜默忽略」(不報錯), TransactionDate 取預設值 = 今天,
+    // PostPeriod 也跟著跑到當月. 之前一直是送 Date, 所以傳票日期從來沒有生效過 —
+    // 因為收款過帳的日期通常就是當天, 看不出差別, 直到收入認列改用 End Date 才露餡.
+    // 註: AP 的 Bill entity 用的確實是 Date, 那邊不要跟著改.
+    TransactionDate: { value: entry.date },
     Description: { value: entry.description },
     Hold:        { value: true },          // Step 1 一律 hold:true 才能塞 details
     Details: entry.lines.map((l) => ({
