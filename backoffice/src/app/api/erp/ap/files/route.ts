@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { attachFileToBill, AcuSessionRequiredError } from "@/lib/acumatica";
 import { ACU_SESSION_COOKIE } from "@/lib/session";
+import { ATTACHMENT_MAX_TOTAL_BYTES } from "@/lib/constants";
 
 export async function POST(req: NextRequest) {
   try {
@@ -19,6 +20,18 @@ export async function POST(req: NextRequest) {
 
     const files = form.getAll("files") as File[];
     if (files.length === 0) return NextResponse.json({ success: false, error: "no files" }, { status: 400 });
+
+    // 前端已經擋過一次, 這裡再擋一次當保險 (直接打 API、或平台上限被調高的情況).
+    // 註: 在 Vercel 上超過 4.5MB 的 request 會在進到這裡之前就被平台擋掉,
+    // 所以這段主要是本機開發跟自架時才會生效.
+    const totalBytes = files.reduce((s, f) => s + f.size, 0);
+    if (totalBytes > ATTACHMENT_MAX_TOTAL_BYTES) {
+      const mb = (b: number) => `${(b / 1024 / 1024).toFixed(1)} MB`;
+      return NextResponse.json(
+        { success: false, error: `Attachments total ${mb(totalBytes)}, over the ${mb(ATTACHMENT_MAX_TOTAL_BYTES)} limit` },
+        { status: 413 }
+      );
+    }
 
     const results: { filename: string; success: boolean; error?: string }[] = [];
     let sessionExpired = false;

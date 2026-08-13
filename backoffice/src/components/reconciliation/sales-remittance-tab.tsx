@@ -42,8 +42,6 @@ export function SalesRemittanceTab() {
   const erpProgress = useErpProgress();
   const { nameOf } = useUserMap();
   const [lines, setLines] = useState<RemittanceLine[]>([]);
-  // folio_line_id → ERP 傳票號碼 (payment 列的 GL batch number)
-  const [voucherMap, setVoucherMap] = useState<Map<string, string>>(new Map());
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -72,30 +70,6 @@ export function SalesRemittanceTab() {
 
     const rows = (data as unknown as RemittanceLine[]) || [];
     setLines(rows);
-
-    // 傳票號碼: payment 列 → gl_entry_lines(folio_line_id) → gl_entries.erp_batch_nbr
-    // gl_entry_lines 不在 repo schema, 不賭 PostgREST FK embedding, 分兩段查再用 client map
-    const paymentIds = rows.filter((l) => l.type === "payment").map((l) => l.id);
-    const map = new Map<string, string>();
-    if (paymentIds.length > 0) {
-      const { data: gle } = await supabase
-        .from("gl_entry_lines")
-        .select("folio_line_id, gl_id")
-        .in("folio_line_id", paymentIds);
-      const glIds = [...new Set((gle || []).map((g) => g.gl_id as string))];
-      if (glIds.length > 0) {
-        const { data: gls } = await supabase
-          .from("gl_entries")
-          .select("id, erp_batch_nbr")
-          .in("id", glIds);
-        const batchByGl = new Map((gls || []).map((g) => [g.id as string, (g.erp_batch_nbr as string | null) ?? null]));
-        (gle || []).forEach((g) => {
-          const b = batchByGl.get(g.gl_id as string);
-          if (b) map.set(g.folio_line_id as string, b);
-        });
-      }
-    }
-    setVoucherMap(map);
     setLoading(false);
   }, []);
 
@@ -226,6 +200,7 @@ export function SalesRemittanceTab() {
         "Creating batch GL entry",
         "Syncing to Acumatica ERP",
       ]);
+      const matchedLines = onHoldLines.filter((l) => newMatched.has(l.id));
       const { error } = await supabase
         .from("folio_lines")
         .update({ status: "posted", posted_at: new Date().toISOString() })
@@ -235,101 +210,139 @@ export function SalesRemittanceTab() {
         setChecking(false);
         return;
       }
-      else {
-        erpProgress.next();
-        // Situation B: batch GL entry
-        const matchedLines = onHoldLines.filter((l) => newMatched.has(l.id));
-        const paymentDates = matchedLines
-          .map((l) => l.payment_date || l.created_at.slice(0, 10))
-          .sort();
-        const earliestDate = paymentDates[0];
-        const latestDate = paymentDates[paymentDates.length - 1];
-        const description = earliestDate === latestDate
-          ? `${earliestDate} Remittance`
-          : `${earliestDate} to ${latestDate} Remittance`;
+      erpProgress.next();
 
-        const { data: glData } = await supabase
-          .from("gl_entries")
-          .insert({
-            module: "GL",
-            branch: "ENGO",
-            date: latestDate,
-            description,
-            approval_type: "General",
-            source: "batch",
-            status: "pending",
-          })
-          .select("id")
-          .single();
-
-        if (glData) {
-          const glLines = matchedLines.flatMap((line) => {
-            const payDate = line.payment_date || line.created_at.slice(0, 10);
-            const bookingNo = line.bookings?.booking_number || "";
-            const txDesc = `${bookingNo} ${payDate} ${line.transaction_codes?.name || ""}`;
-            const amount = Math.abs(Number(line.amount));
-            return [
-              {
-                gl_id: glData.id,
-                branch: "ENGO",
-                account: line.transaction_codes?.debit_account || "",
-                sub_account: line.transaction_codes?.debit_subaccount || "",
-                debit_amount: amount,
-                credit_amount: null,
-                transaction_desc: txDesc,
-                folio_line_id: line.id,
-              },
-              {
-                gl_id: glData.id,
-                branch: "ENGO",
-                account: line.transaction_codes?.credit_account || "",
-                sub_account: line.transaction_codes?.credit_subaccount || "",
-                debit_amount: null,
-                credit_amount: amount,
-                transaction_desc: txDesc,
-                folio_line_id: line.id,
-              },
-            ];
-          });
-          await supabase.from("gl_entry_lines").insert(glLines);
-          erpProgress.next();
-
-          // Push batch GL to Acumatica ERP
-          const erpRes = await erpFetch("/api/erp/gl", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              date: latestDate,
-              description,
-              lines: glLines.map((l) => ({
-                account: l.account,
-                sub_account: l.sub_account,
-                debit_amount: l.debit_amount,
-                credit_amount: l.credit_amount,
-                transaction_desc: l.transaction_desc,
-              })),
-            }),
-          });
-          const erpData = await erpRes.json();
-          if (!erpData.success) {
-            erpProgress.fail(`ERP sync failed: ${erpData.error}`);
-          } else {
-            // 把 ERP 傳票號碼寫回 gl_entries, 供對賬表顯示
-            if (erpData.batchNbr) {
-              await supabase.from("gl_entries").update({ erp_batch_nbr: erpData.batchNbr }).eq("id", glData.id);
-            }
-            const unmatchedNote = newUnmatched.size > 0 ? ` (${newUnmatched.size} unmatched — please review)` : "";
-            erpProgress.success(`${newMatched.size} synced${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}${unmatchedNote}`);
-          }
-        } else {
-          erpProgress.fail(`GL creation failed${newUnmatched.size > 0 ? ` (${newUnmatched.size} unmatched too)` : ""}`);
-        }
-        fetchData();
+      // 原本沒接例外, 而且 ERP 失敗時這些 folio line 已經是 posted 不會還原
+      try {
+        await pushBatchGl(matchedLines, newMatched, newUnmatched);
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        await rollbackFolioLines([...newMatched]);
+        erpProgress.fail(`ERP sync failed: ${msg}`);
       }
+      fetchData();
     } else {
       toast.info(`No matches found. ${onHoldLines.length} item(s) need manual review.`);
     }
     setChecking(false);
+  }
+
+  // ERP 過帳失敗時把這批 folio line 還原成 on_hold.
+  // 不還原的話: 對賬表顯示 Posted, 但 ERP 裡沒有對應傳票, 重整後看不出失敗過.
+  // 這些 line 進來時本來就是 on_hold (posted_at 為 null), 所以直接還原成那個狀態.
+  async function rollbackFolioLines(ids: string[]) {
+    const { error } = await supabase
+      .from("folio_lines")
+      .update({ status: "on_hold", posted_at: null })
+      .in("id", ids);
+    if (error) toast.error(`Rollback failed: ${error.message} — please fix these lines manually`);
+  }
+
+  async function pushBatchGl(matchedLines: RemittanceLine[], newMatched: Set<string>, newUnmatched: Set<string>) {
+      // Situation B: batch GL entry
+      const paymentDates = matchedLines
+        .map((l) => l.payment_date || l.created_at.slice(0, 10))
+        .sort();
+      const earliestDate = paymentDates[0];
+      const latestDate = paymentDates[paymentDates.length - 1];
+      const description = earliestDate === latestDate
+        ? `${earliestDate} Remittance`
+        : `${earliestDate} to ${latestDate} Remittance`;
+
+      const { data: glData } = await supabase
+        .from("gl_entries")
+        .insert({
+          module: "GL",
+          branch: "ENGO",
+          date: latestDate,
+          description,
+          approval_type: "General",
+          source: "batch",
+          status: "pending",
+        })
+        .select("id")
+        .single();
+
+      if (glData) {
+        const glLines = matchedLines.flatMap((line) => {
+          const payDate = line.payment_date || line.created_at.slice(0, 10);
+          const bookingNo = line.bookings?.booking_number || "";
+          const txDesc = `${bookingNo} ${payDate} ${line.transaction_codes?.name || ""}`;
+          const amount = Math.abs(Number(line.amount));
+          return [
+            {
+              gl_id: glData.id,
+              branch: "ENGO",
+              account: line.transaction_codes?.debit_account || "",
+              sub_account: line.transaction_codes?.debit_subaccount || "",
+              debit_amount: amount,
+              credit_amount: null,
+              transaction_desc: txDesc,
+              folio_line_id: line.id,
+            },
+            {
+              gl_id: glData.id,
+              branch: "ENGO",
+              account: line.transaction_codes?.credit_account || "",
+              sub_account: line.transaction_codes?.credit_subaccount || "",
+              debit_amount: null,
+              credit_amount: amount,
+              transaction_desc: txDesc,
+              folio_line_id: line.id,
+            },
+          ];
+        });
+        await supabase.from("gl_entry_lines").insert(glLines);
+        erpProgress.next();
+
+        // Push batch GL to Acumatica ERP
+        const erpRes = await erpFetch("/api/erp/gl", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            date: latestDate,
+            description,
+            lines: glLines.map((l) => ({
+              account: l.account,
+              sub_account: l.sub_account,
+              debit_amount: l.debit_amount,
+              credit_amount: l.credit_amount,
+              transaction_desc: l.transaction_desc,
+            })),
+          }),
+        });
+        const erpData = await erpRes.json();
+        const unmatchedNote = newUnmatched.size > 0 ? ` (${newUnmatched.size} unmatched — please review)` : "";
+        const nbr = erpData.batchNbr ? ` (${erpData.batchNbr})` : "";
+        if (!erpData.success) {
+          await rollbackFolioLines([...newMatched]);
+          erpProgress.fail(`ERP sync failed: ${erpData.error}`);
+        } else {
+          // 傳票號碼存兩份 (同 folio-tab):
+          //   folio_lines.erp_ref_nbr  — 每筆 line 對應的 ERP 單據號碼, 表格直接讀這欄.
+          //                              批次 GL 涵蓋多筆 line, 所以這一批都寫同一個號碼.
+          //   gl_entries.erp_batch_nbr — GL 分錄自己的號碼
+          // 兩邊都要接 error: 之前 gl_entries 那邊沒接, 而那個欄位根本不存在, 靜默失敗了一路.
+          if (erpData.batchNbr) {
+            const [{ error: lineNbrError }, { error: glNbrError }] = await Promise.all([
+              supabase.from("folio_lines").update({ erp_ref_nbr: erpData.batchNbr }).in("id", [...newMatched]),
+              supabase.from("gl_entries").update({ erp_batch_nbr: erpData.batchNbr }).eq("id", glData.id),
+            ]);
+            // 寫不進去不影響 ERP (傳票已經建好了), 但畫面上看不到號碼, 所以要講出來
+            const nbrError = lineNbrError ?? glNbrError;
+            if (nbrError) toast.warning(`Posted to ERP (${erpData.batchNbr}) but could not save the voucher number: ${nbrError.message}`);
+          }
+          // 傳票有進 ERP 但還在 Hold — 不回滾 (回滾會讓人重試而產生第二張傳票), 只提示
+          if (erpData.releaseError) {
+            erpProgress.warn(`${newMatched.size} synced${nbr}${unmatchedNote} but the GL batch is still ON HOLD in Acumatica — ${erpData.releaseError}`);
+          } else {
+            erpProgress.success(`${newMatched.size} synced${nbr}${unmatchedNote}`);
+          }
+        }
+      } else {
+        await rollbackFolioLines([...newMatched]);
+        erpProgress.fail(`GL creation failed${newUnmatched.size > 0 ? ` (${newUnmatched.size} unmatched too)` : ""}`);
+      }
   }
 
 
@@ -465,7 +478,8 @@ export function SalesRemittanceTab() {
                     </Badge>
                   </TableCell>
                   <TableCell className="text-sm font-mono">
-                    {line.type === "refund" ? (line.erp_ref_nbr || "-") : (voucherMap.get(line.id) || "-")}
+                    {/* payment = GL BatchNbr, refund = AP ReferenceNbr, 兩者都存在 erp_ref_nbr */}
+                    {line.erp_ref_nbr || "-"}
                   </TableCell>
                   <TableCell className="text-[11px] text-[#6b7280] whitespace-nowrap">
                     <div>{formatDateTime(line.created_at)}</div>

@@ -67,9 +67,21 @@ export async function pushGLEntry(entry: {
   const created = await res.json();
 
   // Step 2: release hold (除非呼叫端要求保留 hold)
+  //
+  // release 失敗「不」 throw: 傳票這時已經在 ERP 裡建好了, 硬 throw 會讓呼叫端以為整筆沒進去,
+  // 使用者一重試就變成兩張重複傳票. 改成把結果掛在回傳值上, 由 UI 提示「已建立但仍在 Hold」.
+  //
+  // 傳票本身是平衡的 (借貸由呼叫端成對產生), 所以 release 失敗通常不是金額問題, 而是:
+  //   - 會計期間已關帳 / 鎖定 (補過去月份最常踩到)
+  //   - 科目或子科目 inactive
+  //   - branch / ledger 權限不足
+  let released = false;
+  let releaseError: string | null = null;
   if (!entry.hold) {
     const batchNbr = created?.BatchNbr?.value;
-    if (batchNbr) {
+    if (!batchNbr) {
+      releaseError = "ERP did not return a BatchNbr, cannot release hold";
+    } else {
       const r2 = await fetch(`${API}/JournalTransaction`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", Cookie: cookie },
@@ -80,9 +92,16 @@ export async function pushGLEntry(entry: {
         }),
       });
       if (r2.status === 401) throw new AcuSessionRequiredError();
+      if (r2.ok) {
+        released = true;
+      } else {
+        const text = await r2.text();
+        releaseError = `Release hold failed (${r2.status}): ${text.slice(0, 500)}`;
+      }
     }
   }
-  return created;
+
+  return { entry: created, released, releaseError };
 }
 
 // Fetches latest TWD/PHP-style rate from frankfurter.app (ECB).

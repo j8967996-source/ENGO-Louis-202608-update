@@ -30,6 +30,8 @@ interface FolioLine {
   status: string;
   reference_number: string | null;
   description: string | null;
+  // 這筆 folio line 對應的 ERP 單據號碼: payment 是 GL BatchNbr, refund 是 AP ReferenceNbr
+  erp_ref_nbr: string | null;
   created_by: string | null;
   updated_by: string | null;
   posted_by: string | null;
@@ -258,6 +260,18 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
     setSaving(false);
   }
 
+  // ERP 過帳失敗時把 folio line 還原成原本的狀態.
+  // 不還原的話: 列表顯示 Posted, 但 ERP 裡根本沒有這筆, 重整後完全看不出失敗過.
+  // 註: 已經建好的 gl_entries / accounts_payable 留著不動 (status 仍是 pending = 尚未進 ERP),
+  //     重試會另外開一筆新的, 舊的那筆要人工清掉.
+  async function rollbackFolioLine(line: FolioLine) {
+    const { error } = await supabase
+      .from("folio_lines")
+      .update({ status: line.status, posted_at: line.posted_at })
+      .eq("id", line.id);
+    if (error) toast.error(`Rollback failed: ${error.message} — please fix this line manually`);
+  }
+
   async function handleConfirmPost(line: FolioLine) {
     const isPayment = line.type === "payment";
     const isRefund  = line.type === "refund";
@@ -269,6 +283,23 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       erpProgress.start(["Posting folio line", "Creating AP record", "Syncing to Acumatica ERP"]);
     }
 
+    // 這條鏈原本完全沒接例外: 網路斷線 / 回應不是 JSON 就直接 throw 出去,
+    // dialog 會卡在 running 一直轉, 而且 running 狀態沒有關閉鈕可以按, 只能重整頁面.
+    try {
+      await confirmPostChain(line, isPayment, isRefund);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (isPayment || isRefund) {
+        await rollbackFolioLine(line);
+        erpProgress.fail(`ERP sync failed: ${msg}`);
+      } else {
+        toast.error(msg);
+      }
+    }
+    fetchFolio();
+  }
+
+  async function confirmPostChain(line: FolioLine, isPayment: boolean, isRefund: boolean) {
     // Step 0: post folio line
     const { error } = await supabase
       .from("folio_lines")
@@ -304,8 +335,8 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
         .select("id")
         .single();
       if (glError || !glData) {
+        await rollbackFolioLine(line);
         erpProgress.fail(`GL creation failed: ${glError?.message ?? "unknown"}`);
-        fetchFolio();
         return;
       }
       const glLines = [
@@ -345,13 +376,31 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       });
       const erpData = await erpRes.json();
       if (!erpData.success) {
+        await rollbackFolioLine(line);
         erpProgress.fail(`ERP sync failed: ${erpData.error}`);
       } else {
-        // 把 ERP 傳票號碼寫回 gl_entries, 供對賬表顯示
+        // 傳票號碼存兩份:
+        //   folio_lines.erp_ref_nbr  — 這筆 line 對應的 ERP 單據號碼, Folio 面板和對帳表直接讀這欄
+        //                              (退款本來就是這樣存 AP ref, 付款改成一致)
+        //   gl_entries.erp_batch_nbr — GL 分錄自己的號碼, 收入認列那種沒有單一 folio line 的也用得到
+        // 兩邊都要接 error: 之前 gl_entries 那邊沒接, 而那個欄位根本不存在, 靜默失敗了一路.
         if (erpData.batchNbr) {
-          await supabase.from("gl_entries").update({ erp_batch_nbr: erpData.batchNbr }).eq("id", glData.id);
+          const [{ error: lineNbrError }, { error: glNbrError }] = await Promise.all([
+            supabase.from("folio_lines").update({ erp_ref_nbr: erpData.batchNbr }).eq("id", line.id),
+            supabase.from("gl_entries").update({ erp_batch_nbr: erpData.batchNbr }).eq("id", glData.id),
+          ]);
+          // 寫不進去不影響 ERP (傳票已經建好了), 但畫面上看不到號碼, 所以要講出來
+          const nbrError = lineNbrError ?? glNbrError;
+          if (nbrError) toast.warning(`Posted to ERP (${erpData.batchNbr}) but could not save the voucher number: ${nbrError.message}`);
         }
-        erpProgress.success(`Synced to ERP${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
+        const nbr = erpData.batchNbr ? ` (${erpData.batchNbr})` : "";
+        // 傳票建好了但 release hold 被擋 (最常見是期間已關帳). 不算失敗 — 單確實在 ERP 裡,
+        // 不能讓使用者重試 (會變兩張), 但要講清楚還沒過帳.
+        if (erpData.releaseError) {
+          erpProgress.warn(`Created${nbr} but still ON HOLD in Acumatica — ${erpData.releaseError}`);
+        } else {
+          erpProgress.success(`Synced to ERP${nbr}`);
+        }
       }
     }
 
@@ -382,8 +431,8 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
         .select("id")
         .single();
       if (apError || !apData) {
+        await rollbackFolioLine(line);
         erpProgress.fail(`AP creation failed: ${apError?.message ?? "unknown"}`);
-        fetchFolio();
         return;
       }
       const apLine = {
@@ -419,12 +468,14 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       });
       const erpData = await erpRes.json();
       if (!erpData.success) {
+        await rollbackFolioLine(line);
         erpProgress.fail(`ERP sync failed: ${erpData.error}`);
       } else {
         // 把 ERP AP ref 寫回 folio_line, 供對賬表的退款列顯示傳票號碼
         if (erpData.refNbr) {
           await supabase.from("folio_lines").update({ erp_ref_nbr: erpData.refNbr }).eq("id", line.id);
         }
+        // AP (Bill) 停在 on hold 是可接受的, 由人工在 Acumatica 放行, 所以這裡不檢查 release
         erpProgress.success(`Synced to ERP${erpData.refNbr ? ` (${erpData.refNbr})` : ""}`);
       }
     }
@@ -432,20 +483,32 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
     if (!isPayment && !isRefund) {
       toast.success("Posted");
     }
-    fetchFolio();
   }
 
   async function handleReverse(line: FolioLine) {
     setReversing(true);
     erpProgress.start(["Reversing folio line", "Creating reversing GL entry", "Syncing to Acumatica ERP"]);
 
+    // 同 handleConfirmPost: 原本沒接例外, 而且 ERP 失敗時 status 已經是 reversed 不會還原
+    try {
+      await reverseChain(line);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      await rollbackFolioLine(line);
+      erpProgress.fail(`ERP sync failed: ${msg}`);
+    }
+    setReversing(false);
+    setReversingLine(null);
+    fetchFolio();
+  }
+
+  async function reverseChain(line: FolioLine) {
     const { error } = await supabase
       .from("folio_lines")
       .update({ status: "reversed" })
       .eq("id", line.id);
     if (error) {
       erpProgress.fail(`Folio update failed: ${error.message}`);
-      setReversing(false);
       return;
     }
     erpProgress.next();
@@ -462,6 +525,7 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       .single();
 
     if (glError || !glData) {
+      await rollbackFolioLine(line);
       erpProgress.fail(`GL creation failed: ${glError?.message ?? "unknown"}`);
     } else {
       // Flip: original Dr debit_account / Cr credit_account → reversal flips it
@@ -489,14 +553,17 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
       });
       const erpData = await erpRes.json();
       if (!erpData.success) {
+        await rollbackFolioLine(line);
         erpProgress.fail(`ERP sync failed: ${erpData.error}`);
       } else {
-        erpProgress.success(`Reversed${erpData.batchNbr ? ` (${erpData.batchNbr})` : ""}`);
+        const nbr = erpData.batchNbr ? ` (${erpData.batchNbr})` : "";
+        if (erpData.releaseError) {
+          erpProgress.warn(`Reversed${nbr} but still ON HOLD in Acumatica — ${erpData.releaseError}`);
+        } else {
+          erpProgress.success(`Reversed${nbr}`);
+        }
       }
     }
-    setReversing(false);
-    setReversingLine(null);
-    fetchFolio();
   }
 
   async function handleVoid(line: FolioLine) {
@@ -632,6 +699,10 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
                 {line.type === "refund" ? "Refund Name" : "Ref"}: {line.reference_number}
               </span>
             )}
+            {/* ERP 單據號碼. payment = GL BatchNbr, refund = AP ReferenceNbr */}
+            {line.erp_ref_nbr && (
+              <span className="ml-2 font-mono text-[#374151]">傳票: {line.erp_ref_nbr}</span>
+            )}
           </div>
           {line.description && <div className="text-xs text-[#9ca3af]">{line.description}</div>}
           <div className="text-[10px] text-[#9ca3af]">
@@ -732,7 +803,13 @@ export function FolioTab({ booking, onRefresh: _onRefresh }: { booking: BookingD
         {/* Left: Revenue */}
         <div className="rounded-xl border border-[#e5e7eb] bg-[#fafafa] shadow-sm shadow-black/[0.03]">
           <div className="flex items-center justify-between border-b border-[#e5e7eb] px-4 py-3">
-            <h3 className="text-sm font-semibold text-[#111827]">Revenue</h3>
+            <div className="flex items-baseline gap-2">
+              <h3 className="text-sm font-semibold text-[#111827]">Revenue</h3>
+              {/* 收入認列的 GL BatchNbr — 認列成功後才有值 */}
+              {booking.revenue_erp_ref_nbr && (
+                <span className="font-mono text-[11px] text-[#6b7280]">傳票: {booking.revenue_erp_ref_nbr}</span>
+              )}
+            </div>
             {booking.status !== "completed" && (
               <div className="flex gap-2">
                 <button onClick={handleSyncItems} className="rounded-md border border-[#d1d5db] px-3 py-1 text-xs font-medium text-[#6b7280] hover:bg-[#f3f4f6]">

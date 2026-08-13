@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { Trash2, X, Plus } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { erpFetch } from "@/lib/erp-fetch";
+import { ATTACHMENT_MAX_TOTAL_BYTES } from "@/lib/constants";
 import { useErpProgress } from "@/components/erp-progress-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -312,6 +313,9 @@ export default function BillDetailPage() {
     if (allocBookingIds.length === 0) { toast.error("Please select at least one booking for allocation"); return; }
     if (!vendorId) { toast.error("Vendor required"); return; }
     if (lines.length === 0) { toast.error("At least one line required"); return; }
+    // 附件太大就先擋在這裡. 讓它送出去的話 Bill 會先進 ERP, 然後附件那步被平台擋掉,
+    // 變成「單建好了但附件沒上去」的半套狀態, 收拾起來比較麻煩.
+    if (attachmentsTooLarge) { toast.error(tooLargeMessage); return; }
     setConfirming(true);
     setConfirmOpen(false);
 
@@ -399,14 +403,26 @@ export default function BillDetailPage() {
           const fres = await erpFetch("/api/erp/ap/files", { method: "POST", body: fd });
           const fdata = await fres.json();
           if (!fdata.success) {
-            const fails = (fdata.results || []).filter((r: any) => !r.success).map((r: any) => r.filename).join(", ");
-            erpProgress.fail(`Bill synced, but attachments failed: ${fails || fdata.error}`);
+            const results = (fdata.results || []) as { filename: string; success: boolean; error?: string }[];
+            keepFailedAttachments(results);
+            const fails = results.filter((r) => !r.success).map((r) => r.filename).join(", ");
+            // Bill 已經進 ERP 而且 DB 也寫了 completed — 這不是失敗.
+            // 用 warn 不用 fail, 免得使用者以為整筆要重做 (重做會產生第二張 Bill).
+            erpProgress.warn(
+              `Bill confirmed${refNbr ? ` (${refNbr})` : ""}, but these attachments failed: ${fails || fdata.error}. ` +
+              `They are still in the list — use "Upload to ERP" to retry just those.`
+            );
             if (wasNew && savedId !== id) router.replace(`/bills/${savedId}`);
             return;
           }
           setAttachments([]);
         } catch (e: any) {
-          erpProgress.fail(`Bill synced, but attachment upload failed: ${e?.message || e}`);
+          // 這裡不知道有哪些已經傳上去了 (可能是網路斷在中間), 所以檔案全部留著,
+          // 但要提醒使用者先去 Acumatica 看過再重試, 否則可能重複.
+          erpProgress.warn(
+            `Bill confirmed${refNbr ? ` (${refNbr})` : ""}, but attachment upload failed: ${e?.message || e}. ` +
+            `Check the bill in Acumatica before retrying — some files may already be there.`
+          );
           if (wasNew && savedId !== id) router.replace(`/bills/${savedId}`);
           return;
         }
@@ -414,6 +430,11 @@ export default function BillDetailPage() {
 
       erpProgress.success(`Bill confirmed${refNbr ? ` (${refNbr})` : ""}`);
       if (wasNew && savedId !== id) router.replace(`/bills/${savedId}`);
+    } catch (e: unknown) {
+      // 原本只有 finally 沒有 catch: 例外會往外拋, dialog 停在 running 一直轉而且關不掉.
+      // 這裡不需要回滾 — bills 是 ERP 成功之後才寫 status: "completed", 順序本來就是對的.
+      const msg = e instanceof Error ? e.message : String(e);
+      erpProgress.fail(`ERP push failed: ${msg}`);
     } finally {
       setConfirming(false);
     }
@@ -429,20 +450,31 @@ export default function BillDetailPage() {
   async function uploadAttachmentsToErp() {
     if (!acuRefNbr) { toast.error("Bill has no ERP reference; cannot upload attachments"); return; }
     if (attachments.length === 0) { toast.error("No files to upload"); return; }
+    // 超過平台上限就先擋掉 — 送出去只會被 Vercel 擋在 route 之前, 回來的不是 JSON
+    if (attachmentsTooLarge) { toast.error(tooLargeMessage); return; }
     setUploadingFiles(true);
     erpProgress.start([`Uploading ${attachments.length} attachment(s) to Acumatica`]);
     try {
+      const sentCount = attachments.length;
       const fd = new FormData();
       fd.append("refNbr", acuRefNbr);
       attachments.forEach((f) => fd.append("files", f));
       const res = await erpFetch("/api/erp/ap/files", { method: "POST", body: fd });
       const data = await res.json();
       if (!data.success) {
-        const fails = (data.results || []).filter((r: any) => !r.success).map((r: any) => `${r.filename}: ${r.error}`).join(" | ");
-        erpProgress.fail(`Upload failed: ${fails || data.error}`);
+        const results = (data.results || []) as { filename: string; success: boolean; error?: string }[];
+        const okCount = results.filter((r) => r.success).length;
+        keepFailedAttachments(results);
+        const fails = results.filter((r) => !r.success).map((r) => `${r.filename}: ${r.error}`).join(" | ");
+        // 部分成功用 warn: 東西確實有進 ERP, 而且清單裡現在只剩失敗的, 重試不會重複
+        if (okCount > 0) {
+          erpProgress.warn(`${okCount} uploaded, ${sentCount - okCount} failed: ${fails || data.error}`);
+        } else {
+          erpProgress.fail(`Upload failed: ${fails || data.error}`);
+        }
       } else {
         setAttachments([]);
-        erpProgress.success(`${attachments.length} attachment(s) uploaded`);
+        erpProgress.success(`${sentCount} attachment(s) uploaded`);
       }
     } catch (e: any) {
       erpProgress.fail(`Upload error: ${e?.message || e}`);
@@ -453,6 +485,29 @@ export default function BillDetailPage() {
 
   function removeAttachment(idx: number) {
     setAttachments((prev) => prev.filter((_, i) => i !== idx));
+  }
+
+  // ---- 附件相關的共用邏輯 ----
+
+  function mb(bytes: number) {
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  // 附件是一次打包送出的, 所以看的是這一批的加總大小, 不是單檔
+  const attachmentsTotalBytes = attachments.reduce((s, f) => s + f.size, 0);
+  const attachmentsTooLarge = attachmentsTotalBytes > ATTACHMENT_MAX_TOTAL_BYTES;
+  const tooLargeMessage =
+    `Attachments total ${mb(attachmentsTotalBytes)}, over the ${mb(ATTACHMENT_MAX_TOTAL_BYTES)} limit. ` +
+    `Remove or compress some files first.`;
+
+  // 上傳結果進來後, 只保留「沒有成功」的檔案.
+  //
+  // route 是照 files 的順序逐一上傳、依序 push 結果, 所以 index 對得起來.
+  // 成功的一定要移除: 不移除的話使用者按重試會把已經上傳好的再送一次,
+  // Acumatica 上就出現重複附件.
+  // 沒有對應結果的 (ERP session 過期會提前 break) 視為沒試到, 保留.
+  function keepFailedAttachments(results: { success: boolean }[]) {
+    setAttachments((prev) => prev.filter((_, i) => !results[i]?.success));
   }
 
   if (loading) return <div className="p-8 text-center text-muted-foreground">Loading...</div>;
@@ -633,10 +688,18 @@ export default function BillDetailPage() {
               multiple
               onChange={(e) => {
                 const filesArr = e.target.files ? Array.from(e.target.files) : [];
-                if (filesArr.length > 0) {
-                  setAttachments((prev) => [...prev, ...filesArr]);
-                }
                 e.target.value = "";
+                if (filesArr.length === 0) return;
+                const next = [...attachments, ...filesArr];
+                setAttachments(next);
+                // 選檔當下就先講, 不要等按了 Confirm 才擋
+                const total = next.reduce((s, f) => s + f.size, 0);
+                if (total > ATTACHMENT_MAX_TOTAL_BYTES) {
+                  toast.warning(
+                    `Attachments now total ${mb(total)}, over the ${mb(ATTACHMENT_MAX_TOTAL_BYTES)} limit. ` +
+                    `Remove or compress some before confirming.`
+                  );
+                }
               }}
               className="block w-full text-xs text-[#6b7280] file:mr-3 file:rounded-md file:border-0 file:bg-[#74a2b4] file:px-3 file:py-1.5 file:text-white file:cursor-pointer hover:file:bg-[#628d9e]"
             />
@@ -652,10 +715,16 @@ export default function BillDetailPage() {
                 ))}
               </ul>
             )}
+            {attachments.length > 0 && (
+              <div className={`text-[11px] ${attachmentsTooLarge ? "text-red-600 font-medium" : "text-[#9ca3af]"}`}>
+                Total {mb(attachmentsTotalBytes)} / {mb(ATTACHMENT_MAX_TOTAL_BYTES)}
+                {attachmentsTooLarge && " — too large, remove or compress some files"}
+              </div>
+            )}
             {isCompleted && attachments.length > 0 && (
               <Button
                 onClick={uploadAttachmentsToErp}
-                disabled={uploadingFiles}
+                disabled={uploadingFiles || attachmentsTooLarge}
                 size="sm"
                 className="w-full bg-[#74a2b4] hover:bg-[#628d9e] text-white"
               >

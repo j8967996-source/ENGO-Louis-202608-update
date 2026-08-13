@@ -40,6 +40,8 @@ export interface BookingData {
   booking_number: string;
   start_date: string;
   end_date: string;
+  // 收入認列的 Acumatica GL BatchNbr (批次認列時同一批 booking 共用同一個號碼)
+  revenue_erp_ref_nbr: string | null;
   representative_name: string;
   representative_contact: string | null;
   special_notes: string | null;
@@ -258,6 +260,7 @@ export default function BookingDetailPage() {
       }
     }
 
+    const prevStatus = booking.status;
     const { error } = await supabase.from("bookings").update({ status: newStatus }).eq("id", id);
     if (error) { toast.error(error.message); return; }
     setBooking({ ...booking, status: newStatus });
@@ -268,113 +271,159 @@ export default function BookingDetailPage() {
         "Building revenue recognition GL",
         "Syncing to Acumatica ERP",
       ]);
-      const { data: revTx } = await supabase
-        .from("transaction_codes")
-        .select("debit_account, debit_subaccount, credit_account, credit_subaccount")
-        .eq("type", "revenue")
-        .limit(1)
-        .maybeSingle();
-
-      // Posted payments/refunds for this booking
-      const { data: payments } = await supabase
-        .from("folio_lines")
-        .select("id, amount, payment_date, created_at, type, transaction_codes(name)")
-        .eq("booking_id", id)
-        .in("type", ["payment", "refund"])
-        .eq("status", "posted");
-
-      // folio_line_ids already used in a previous revenue GL for this booking
-      const { data: prevEntries } = await supabase
-        .from("gl_entries")
-        .select("id")
-        .like("description", `%${booking.booking_number}%Revenue%`);
-      const usedIds = new Set<string>();
-      if (prevEntries && prevEntries.length > 0) {
-        const { data: prevLines } = await supabase
-          .from("gl_entry_lines")
-          .select("folio_line_id")
-          .in("gl_id", (prevEntries as any[]).map((e) => e.id))
-          .not("folio_line_id", "is", null);
-        (prevLines || []).forEach((l: any) => { if (l.folio_line_id) usedIds.add(l.folio_line_id); });
+      // 這段原本沒接例外, 而且 ERP 失敗時 booking 狀態已經改掉不會還原 —
+      // 結果是 ERP 裡沒有收入認列傳票, 但 booking 顯示 Completed.
+      try {
+        await pushRevenueRecognition(newStatus, prevStatus);
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        await rollbackBookingStatus(prevStatus);
+        erpProgress.fail(`ERP sync failed: ${msg}`);
       }
+    }
+  }
 
-      const newPayments = (payments as any[] || []).filter((p) => !usedIds.has(p.id));
-      // Use signed amounts so refunds (negative) net out properly
-      const bookingDelta = Math.round(newPayments.reduce((s: number, p: any) => s + Number(p.amount), 0) * 100) / 100;
+  // ERP 過帳失敗時把 booking 狀態改回去, 否則列表顯示 Completed 但 ERP 裡沒有對應傳票.
+  // 註: 已建立的 gl_entries 留著不動 (status 仍是 pending = 尚未進 ERP), 重試會另開一筆.
+  async function rollbackBookingStatus(prevStatus: string) {
+    const { error } = await supabase.from("bookings").update({ status: prevStatus }).eq("id", id);
+    if (error) {
+      toast.error(`Rollback failed: ${error.message} — please fix booking status manually`);
+      return;
+    }
+    setBooking((b) => (b ? { ...b, status: prevStatus } : b));
+  }
 
-      if (bookingDelta <= 0) {
-        erpProgress.success(`${newStatus} (revenue already recognized)`);
-        return;
-      }
+  async function pushRevenueRecognition(newStatus: string, prevStatus: string) {
+    if (!booking) return;
 
-      const dates = newPayments.map((p: any) => p.payment_date || p.created_at.slice(0, 10));
-      const latestDate = dates.sort().pop() || new Date().toISOString().slice(0, 10);
-      const description = `${booking.booking_number} Revenue`;
+    const { data: revTx } = await supabase
+      .from("transaction_codes")
+      .select("debit_account, debit_subaccount, credit_account, credit_subaccount")
+      .eq("type", "revenue")
+      .limit(1)
+      .maybeSingle();
 
-      type GlLine = { gl_id?: string; branch: string; account: string; sub_account: string; debit_amount: number | null; credit_amount: number | null; transaction_desc: string; folio_line_id?: string };
-      const glLines: GlLine[] = [];
-      // For each posted payment/refund:
-      //   payment (positive amount) → Dr 20500 amount  (clear advance liability)
-      //   refund (negative amount)  → Cr 20500 |amount| (re-create advance liability)
-      for (const p of newPayments) {
-        const payDate = p.payment_date || p.created_at.slice(0, 10);
-        const amt = Number(p.amount);
-        const isRefund = amt < 0;
-        glLines.push({
-          branch: "ENGO",
-          account: revTx?.debit_account || "20500",
-          sub_account: revTx?.debit_subaccount || "000-000-000",
-          debit_amount: isRefund ? null : amt,
-          credit_amount: isRefund ? Math.abs(amt) : null,
-          transaction_desc: `${booking.booking_number} ${payDate} ${p.transaction_codes?.name || ""}`.trim(),
-          folio_line_id: p.id,
-        });
-      }
-      // Cr 40120 — single line for this booking (net revenue)
+    // Posted payments/refunds for this booking
+    const { data: payments } = await supabase
+      .from("folio_lines")
+      .select("id, amount, payment_date, created_at, type, transaction_codes(name)")
+      .eq("booking_id", id)
+      .in("type", ["payment", "refund"])
+      .eq("status", "posted");
+
+    // folio_line_ids already used in a previous revenue GL for this booking
+    const { data: prevEntries } = await supabase
+      .from("gl_entries")
+      .select("id")
+      .like("description", `%${booking.booking_number}%Revenue%`);
+    const usedIds = new Set<string>();
+    if (prevEntries && prevEntries.length > 0) {
+      const { data: prevLines } = await supabase
+        .from("gl_entry_lines")
+        .select("folio_line_id")
+        .in("gl_id", (prevEntries as any[]).map((e) => e.id))
+        .not("folio_line_id", "is", null);
+      (prevLines || []).forEach((l: any) => { if (l.folio_line_id) usedIds.add(l.folio_line_id); });
+    }
+
+    const newPayments = (payments as any[] || []).filter((p) => !usedIds.has(p.id));
+    // Use signed amounts so refunds (negative) net out properly
+    const bookingDelta = Math.round(newPayments.reduce((s: number, p: any) => s + Number(p.amount), 0) * 100) / 100;
+
+    if (bookingDelta <= 0) {
+      erpProgress.success(`${newStatus} (revenue already recognized)`);
+      return;
+    }
+
+    // GL 日期用行程結束日 (End Date), 不是付款日也不是操作日.
+    // 跟對帳 > Revenue Recognition 的批次確認同一套規則, 兩邊不能給出不同日期.
+    // (匯款過帳那條維持用付款日, 那是不同性質的傳票)
+    const latestDate = booking.end_date;
+    const description = `${booking.booking_number} Revenue`;
+
+    type GlLine = { gl_id?: string; branch: string; account: string; sub_account: string; debit_amount: number | null; credit_amount: number | null; transaction_desc: string; folio_line_id?: string };
+    const glLines: GlLine[] = [];
+    // For each posted payment/refund:
+    //   payment (positive amount) → Dr 20500 amount  (clear advance liability)
+    //   refund (negative amount)  → Cr 20500 |amount| (re-create advance liability)
+    for (const p of newPayments) {
+      const payDate = p.payment_date || p.created_at.slice(0, 10);
+      const amt = Number(p.amount);
+      const isRefund = amt < 0;
       glLines.push({
         branch: "ENGO",
-        account: revTx?.credit_account || "40120",
-        sub_account: revTx?.credit_subaccount || "000-000-000",
-        debit_amount: null,
-        credit_amount: bookingDelta,
-        transaction_desc: description,
+        account: revTx?.debit_account || "20500",
+        sub_account: revTx?.debit_subaccount || "000-000-000",
+        debit_amount: isRefund ? null : amt,
+        credit_amount: isRefund ? Math.abs(amt) : null,
+        transaction_desc: `${booking.booking_number} ${payDate} ${p.transaction_codes?.name || ""}`.trim(),
+        folio_line_id: p.id,
       });
+    }
+    // Cr 40120 — single line for this booking (net revenue)
+    glLines.push({
+      branch: "ENGO",
+      account: revTx?.credit_account || "40120",
+      sub_account: revTx?.credit_subaccount || "000-000-000",
+      debit_amount: null,
+      credit_amount: bookingDelta,
+      transaction_desc: description,
+    });
 
-      const { data: glData } = await supabase
-        .from("gl_entries")
-        .insert({ module: "GL", branch: "ENGO", date: latestDate, description, approval_type: "General", source: "individual", status: "pending" })
-        .select("id")
-        .single();
+    const { data: glData } = await supabase
+      .from("gl_entries")
+      .insert({ module: "GL", branch: "ENGO", date: latestDate, description, approval_type: "General", source: "individual", status: "pending" })
+      .select("id")
+      .single();
 
-      if (glData) {
-        const glLinesWithId = glLines.map((l) => ({ ...l, gl_id: glData.id }));
-        await supabase.from("gl_entry_lines").insert(glLinesWithId);
-        erpProgress.next();
+    if (glData) {
+      const glLinesWithId = glLines.map((l) => ({ ...l, gl_id: glData.id }));
+      await supabase.from("gl_entry_lines").insert(glLinesWithId);
+      erpProgress.next();
 
-        const erpRes = await erpFetch("/api/erp/gl", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            date: latestDate,
-            description,
-            lines: glLinesWithId.map((l) => ({
-              account: l.account,
-              sub_account: l.sub_account,
-              debit_amount: l.debit_amount,
-              credit_amount: l.credit_amount,
-              transaction_desc: l.transaction_desc,
-            })),
-          }),
-        });
-        const erpData = await erpRes.json();
-        if (!erpData.success) {
-          erpProgress.fail(`ERP sync failed: ${erpData.error}`);
-        } else {
-          erpProgress.success(`${newStatus}${erpData.batchNbr ? ` — GL ${erpData.batchNbr}` : ""}`);
-        }
-      } else {
-        erpProgress.fail("GL creation failed");
+      const erpRes = await erpFetch("/api/erp/gl", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: latestDate,
+          description,
+          lines: glLinesWithId.map((l) => ({
+            account: l.account,
+            sub_account: l.sub_account,
+            debit_amount: l.debit_amount,
+            credit_amount: l.credit_amount,
+            transaction_desc: l.transaction_desc,
+          })),
+        }),
+      });
+      const erpData = await erpRes.json();
+      if (erpData.success && erpData.batchNbr) {
+        // 收入認列的傳票號碼存兩份:
+        //   bookings.revenue_erp_ref_nbr — 這個 booking 認列到哪張傳票, 給 Booking 頁和對帳表讀
+        //   gl_entries.erp_batch_nbr     — 傳票自己的號碼
+        // 兩者都是這次才開始存的 — 之前推完 ERP 就把 batchNbr 丟掉了.
+        const [{ error: bkNbrError }, { error: glNbrError }] = await Promise.all([
+          supabase.from("bookings").update({ revenue_erp_ref_nbr: erpData.batchNbr }).eq("id", id),
+          supabase.from("gl_entries").update({ erp_batch_nbr: erpData.batchNbr }).eq("id", glData.id),
+        ]);
+        const nbrError = bkNbrError ?? glNbrError;
+        // 寫不進去不影響 ERP (傳票已經建好了), 但畫面上看不到號碼, 所以要講出來
+        if (nbrError) toast.warning(`Posted to ERP (${erpData.batchNbr}) but could not save the voucher number: ${nbrError.message}`);
+        else setBooking((b) => (b ? { ...b, revenue_erp_ref_nbr: erpData.batchNbr } : b));
       }
+      if (!erpData.success) {
+        await rollbackBookingStatus(prevStatus);
+        erpProgress.fail(`ERP sync failed: ${erpData.error}`);
+      } else if (erpData.releaseError) {
+        // 傳票有進 ERP 但還在 Hold — 不回滾 (回滾會讓人重試而產生第二張傳票), 只提示
+        erpProgress.warn(`${newStatus} — GL ${erpData.batchNbr} created but still ON HOLD in Acumatica — ${erpData.releaseError}`);
+      } else {
+        erpProgress.success(`${newStatus}${erpData.batchNbr ? ` — GL ${erpData.batchNbr}` : ""}`);
+      }
+    } else {
+      await rollbackBookingStatus(prevStatus);
+      erpProgress.fail("GL creation failed");
     }
   }
 
